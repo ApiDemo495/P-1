@@ -35,6 +35,12 @@ each `index.html` instead of the production peer origins.
 > **Local vs. published config.** The dev server rewrites `/desk.config.json` on the fly:
 > every `allowed_peers[].origin` becomes `http://127.0.0.1:<port>` and every
 > `manifest_path` becomes `/manifest.json` (each dev origin serves its desk at the root).
+> If you reach the harness through a **port-prefixed proxy hostname** (for example
+> `https://4101-abc.preview.test/`, as tunnel and sandbox preview tools do), the rewrite
+> instead emits `https://4102-abc.preview.test` / `https://4103-abc.preview.test` and widens
+> both the injected CSP `connect-src` and the CORS allowlist to exactly those three hosts.
+> A live cross-origin scan therefore works through the preview too — and production origin
+> rules (`https:` only) still apply, because the derived origins are genuine `https:` origins.
 > The files on disk stay production-only, so there is nothing to remember to swap back
 > before publishing — but `sync-vendor.mjs --dev` is the one exception: it writes dev
 > origins into the CSP, so **always re-run plain `node scripts/sync-vendor.mjs` before
@@ -100,7 +106,7 @@ loopclear/
 ├── scripts/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
 │   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
-├── tests/cycle-clear.test.mjs   `node --test` suite (45 tests)
+├── tests/cycle-clear.test.mjs   `node --test` suite (48 tests)
 └── README.md
 ```
 
@@ -261,7 +267,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 ## Verification status
 
 See the project report for the exact commands run and their output. In short: the
-automated suite (`node --test tests/cycle-clear.test.mjs`, 45 tests) passes, covering the
+automated suite (`node --test tests/cycle-clear.test.mjs`, 48 tests) passes, covering the
 engine, the validator, CSP/vendor/staleness guards, DOM-hygiene source scans, and the
 hardened fetch path with an injected transport. Browser rendering, printing, keyboard
 navigation, and a live GitHub Pages deployment are **not** verified by automation — manual

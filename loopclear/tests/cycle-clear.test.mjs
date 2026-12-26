@@ -939,3 +939,36 @@ test('displayed leg distances use 1 decimal place (desk-c -> desk-a reads 1.4 km
   const ringsResult = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 4, maxRings: 25 });
   assert.equal(ringsResult.rings[0].total_distance_km_display, 3.3);
 });
+
+test('dev-server derives peer origins for loopback and preview-proxy hosts', async () => {
+  const dev = await import('../scripts/dev-server.mjs');
+  const { peerOriginFor, devOriginsForHost, isAllowedRequestOrigin } = dev;
+
+  assert.equal(peerOriginFor(4102, '127.0.0.1:4101'), 'http://127.0.0.1:4102');
+  assert.equal(peerOriginFor(4102, 'localhost:4101'), 'http://127.0.0.1:4102');
+  assert.equal(peerOriginFor(4102, '4101-abc.e2b.app'), 'https://4102-abc.e2b.app');
+
+  const loop = devOriginsForHost('127.0.0.1:4101');
+  assert.equal(loop.length, 6);
+  const proxied = devOriginsForHost('4101-abc.e2b.app');
+  assert.deepEqual(
+    proxied.filter((o) => o.includes('e2b.app')).sort(),
+    ['https://4101-abc.e2b.app', 'https://4102-abc.e2b.app', 'https://4103-abc.e2b.app'],
+  );
+
+  assert.equal(isAllowedRequestOrigin('https://4102-abc.e2b.app', '4101-abc.e2b.app'), true);
+  assert.equal(isAllowedRequestOrigin('https://4102-other.e2b.app', '4101-abc.e2b.app'), false, 'a different sandbox is not allowed');
+  assert.equal(isAllowedRequestOrigin('https://evil.example', '4101-abc.e2b.app'), false);
+  assert.equal(isAllowedRequestOrigin('http://127.0.0.1:4102', '127.0.0.1:4101'), true);
+  assert.equal(isAllowedRequestOrigin('', '127.0.0.1:4101'), false);
+});
+
+test('proxy-derived peer origins pass production origin validation (https)', async () => {
+  const dev = await import('../scripts/dev-server.mjs');
+  const origin = dev.peerOriginFor(4102, '4101-abc.e2b.app');
+  const check = validateOrigin(origin);
+  assert.equal(check.ok, true, check.reason);
+  // And the on-disk production config is untouched by dev-mode rewriting.
+  const disk = readDeskConfig('desk-a');
+  assert.ok(disk.allowed_peers.every((peer) => peer.origin.startsWith('https://')));
+});

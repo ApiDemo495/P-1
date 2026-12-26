@@ -41,6 +41,36 @@ const CONTENT_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+/**
+ * Peer origin for a desk port, given the Host header of the incoming request.
+ * - Loopback harness (Host: 127.0.0.1:4101)  -> http://127.0.0.1:<port>
+ * - Preview proxy   (Host: 4101-abc.e2b.app)  -> https://<port>-abc.e2b.app
+ * The proxy form lets a live multi-origin scan work when the harness is reached
+ * through a port-prefixed hostname instead of localhost.
+ */
+export function peerOriginFor(port, hostHeader) {
+  const match = /^(\d+)-(.+)$/.exec(hostHeader || '');
+  if (match) return `https://${port}-${match[2]}`;
+  return `http://127.0.0.1:${port}`;
+}
+
+/** Extra connect-src origins needed for the current request host. */
+export function devOriginsForHost(hostHeader) {
+  const origins = [...DEV_ORIGINS];
+  const match = /^(\d+)-(.+)$/.exec(hostHeader || '');
+  if (match) {
+    for (const port of PORTS) origins.push(`https://${port}-${match[2]}`);
+  }
+  return origins;
+}
+
+/** True when the request Origin may be granted CORS by this harness. */
+export function isAllowedRequestOrigin(origin, hostHeader) {
+  if (!origin) return false;
+  if (DEV_ORIGINS.includes(origin)) return true;
+  return devOriginsForHost(hostHeader).includes(origin);
+}
+
 function buildPortByDeskId() {
   const map = {};
   const desks = Object.values(DESK_DIRS).sort();
@@ -57,19 +87,19 @@ function buildPortByDeskId() {
 
 const portByDeskId = buildPortByDeskId();
 
-function devConfigFor(deskDir) {
+function devConfigFor(deskDir, hostHeader) {
   const config = JSON.parse(fs.readFileSync(path.join(ROOT, deskDir, 'desk.config.json'), 'utf8'));
   const rewritten = { ...config, allowed_peers: (config.allowed_peers || []).map((peer) => {
     const port = portByDeskId[peer.desk_id];
     return port
-      ? { ...peer, origin: `http://127.0.0.1:${port}`, manifest_path: '/manifest.json' }
+      ? { ...peer, origin: peerOriginFor(port, hostHeader), manifest_path: '/manifest.json' }
       : peer;
   }) };
   return JSON.stringify(rewritten, null, 2);
 }
 
-function injectDevCsp(html) {
-  const devCsp = buildCsp(DEV_ORIGINS);
+function injectDevCsp(html, hostHeader) {
+  const devCsp = buildCsp(devOriginsForHost(hostHeader));
   const pattern = /(<meta[^>]*http-equiv="Content-Security-Policy"[^>]*content=")[^"]*(")/i;
   return pattern.test(html) ? html.replace(pattern, `$1${devCsp}$2`) : html;
 }
@@ -78,7 +108,7 @@ function createHandler(port) {
   const deskDir = path.join(ROOT, DESK_DIRS[port]);
   return (req, res) => {
     const requestOrigin = req.headers.origin;
-    if (requestOrigin && DEV_ORIGINS.includes(requestOrigin)) {
+    if (requestOrigin && isAllowedRequestOrigin(requestOrigin, req.headers.host)) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -111,7 +141,7 @@ function createHandler(port) {
     if (pathname === '/') pathname = '/index.html';
 
     if (pathname === '/desk.config.json') {
-      const body = devConfigFor(DESK_DIRS[port]);
+      const body = devConfigFor(DESK_DIRS[port], req.headers.host);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(body);
       return;
@@ -131,7 +161,7 @@ function createHandler(port) {
 
     const body = fs.readFileSync(resolved);
     const type = CONTENT_TYPES[path.extname(resolved).toLowerCase()] || 'application/octet-stream';
-    const bodyToServe = type === 'text/html; charset=utf-8' ? Buffer.from(injectDevCsp(body.toString('utf8')), 'utf8') : body;
+    const bodyToServe = type === 'text/html; charset=utf-8' ? Buffer.from(injectDevCsp(body.toString('utf8'), req.headers.host), 'utf8') : body;
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': bodyToServe.length,
