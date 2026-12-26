@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.0",
+  "desk_id": "my-desk",
+  "display_name": "My Swap Desk",
+  "updated_at": "2026-12-01T09:00:00+05:30",
+  "zone": {
+    "label": "Campus Library Steps",
+    "lat": 20.0,
+    "lon": 75.0,
+    "precision_note": "Rounded to 4 decimal places. Publish coarse zone labels only — never exact locations, home addresses, or room numbers."
+  },
+  "rules": {
+    "max_distance_km": 5,
+    "min_overlap_minutes": 30,
+    "max_hops": 4,
+    "pickup_windows": [
+      { "day": "Sat", "start": "10:00", "end": "14:00", "utc_offset": "+05:30" }
+    ]
+  },
+  "haves": [
+    {
+      "item_id": "my-textbook",
+      "canonical_key": "example-textbook",
+      "title": "Example Textbook",
+      "item_type": "physical",
+      "condition_tier": 3,
+      "condition_note": "Like New.",
+      "quantity": 1
+    },
+    {
+      "item_id": "my-study-slot",
+      "canonical_key": "study-hours-saturday",
+      "title": "Saturday Study Hours (2h, library)",
+      "item_type": "time_slot",
+      "condition_tier": 4,
+      "condition_note": "New / Verified Slot: recurring Saturday study session. time_slot items use the same condition/reliability tier semantics as physical items (1=Fair/unreliable, 4=New/Verified Slot).",
+      "quantity": 1
+    }
+  ],
+  "wants": [
+    {
+      "want_id": "my-want-calc",
+      "canonical_key": "sci-calc-fx991",
+      "title": "Scientific Calculator (fx-991 class)",
+      "item_type": "physical",
+      "min_condition": 2,
+      "max_distance_km": 5,
+      "notes": "Example want. Replace with your real wants."
+    },
+    {
+      "want_id": "my-want-tutoring",
+      "canonical_key": "math-tutoring-1h",
+      "title": "Math Tutoring (1 hour)",
+      "item_type": "time_slot",
+      "min_condition": 3,
+      "notes": "Example time_slot want: a 1-hour tutoring session. Must match a time_slot have with the same canonical_key."
+    }
+  ],
+  "peer_hints": []
+}

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://example.github.io; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>LoopClear — Swap Desk Template</title>
+<link rel="stylesheet" href="vendor/shared-ui/styles.css">
+</head>
+<body>
+<header class="site-header">
+  <h1>LoopClear</h1>
+  <p class="tagline">Zero-server cashless multi-party swap rings. No payments, no central database — discovery runs entirely in your browser.</p>
+</header>
+<main id="app">
+  <section aria-labelledby="host-heading">
+    <h2 id="host-heading">This Desk</h2>
+    <div id="host-desk-card"><p>Loading desk configuration…</p></div>
+  </section>
+  <section aria-labelledby="limits-heading">
+    <h2 id="limits-heading">My Private Deal Limits</h2>
+    <div id="private-limits"></div>
+  </section>
+  <section aria-labelledby="scan-heading">
+    <h2 id="scan-heading">Scan Allowed Swap Desks</h2>
+    <div id="scan-controls"></div>
+    <div id="consent-area" aria-live="polite"></div>
+  </section>
+  <section aria-labelledby="graph-heading">
+    <h2 id="graph-heading">Swap Graph</h2>
+    <div id="graph-area" aria-live="polite"></div>
+  </section>
+  <section aria-labelledby="rings-heading">
+    <h2 id="rings-heading">Verified Closed Rings</h2>
+    <div id="rings-area" aria-live="polite"></div>
+  </section>
+  <section aria-labelledby="audit-heading">
+    <h2 id="audit-heading">Live Audit Log</h2>
+    <div id="audit-log"></div>
+  </section>
+</main>
+<footer class="site-footer">
+  <p>LoopClear runs as a static site. It cannot lock items on other desks or prevent double-booking — always confirm every leg out-of-band before meeting.</p>
+</footer>
+<script type="module" src="vendor/shared-ui/app.js"></script>
+</body>
+</html>
