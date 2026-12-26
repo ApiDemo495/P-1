@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0",
+  "desk_id": "your-desk",
+  "display_name": "Your Desk Name",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "zone": {
+    "label": "Coarse Public Zone Name",
+    "lat": 20.0,
+    "lon": 75.0,
+    "precision_note": "Rounded public zone coordinate only. Never publish a home address, room number, or more than 4 decimal places."
+  },
+  "rules": {
+    "max_distance_km": 5,
+    "min_overlap_minutes": 30,
+    "max_hops": 4,
+    "pickup_windows": [
+      { "day": "Sat", "start": "10:00", "end": "14:00", "utc_offset": "+05:30" }
+    ]
+  },
+  "haves": [
+    {
+      "item_id": "your-item-1",
+      "canonical_key": "example-textbook",
+      "title": "Example physical item (replace me)",
+      "item_type": "physical",
+      "condition_tier": 3,
+      "condition_note": "Like New",
+      "quantity": 1
+    },
+    {
+      "item_id": "your-slot-1",
+      "canonical_key": "example-study-hours",
+      "title": "Example time_slot: study hours / skill swap (time_slot uses the same condition_tier semantics, where 4 = New / Verified Slot)",
+      "item_type": "time_slot",
+      "condition_tier": 4,
+      "condition_note": "Verified recurring slot",
+      "quantity": 1
+    }
+  ],
+  "wants": [
+    {
+      "want_id": "your-want-1",
+      "canonical_key": "example-calculator",
+      "title": "Example want (replace me)",
+      "item_type": "physical",
+      "min_condition": 2,
+      "max_distance_km": 5,
+      "min_overlap_minutes": 30,
+      "notes": "time_slot wants use the same fields; set item_type to \"time_slot\" for study hours, skill swaps, or shift trades."
+    }
+  ],
+  "peer_hints": [
+    { "desk_id": "peer-desk", "manifest_url": "https://your-username.github.io/peer-repo/manifest.json" }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "loopclear",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-server, zero-fee, zero-payment cashless multi-party swap-ring network.",
+  "scripts": {
+    "test": "node --test tests/cycle-clear.test.mjs",
+    "check": "node scripts/sync-vendor.mjs && node --test tests/cycle-clear.test.mjs",
+    "dev": "node scripts/dev-server.mjs",
+    "sync": "node scripts/sync-vendor.mjs",
+    "sync:dev": "node scripts/sync-vendor.mjs --dev"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "desk_id": "desk-b",
+  "display_name": "Engineering Co-op Desk",
+  "allowed_peers": [
+    {
+      "desk_id": "desk-a",
+      "origin": "https://loopclear.github.io",
+      "manifest_path": "/desk-a/manifest.json",
+      "label": "North Hall Desk"
+    },
+    {
+      "desk_id": "desk-c",
+      "origin": "https://loopclear.github.io",
+      "manifest_path": "/desk-c/manifest.json",
+      "label": "Maker & Study Desk"
+    }
+  ],
+  "limits": {
+    "max_hops": 4,
+    "max_peers_per_run": 8,
+    "fetch_timeout_ms": 5000,
+    "max_manifest_bytes": 65536,
+    "min_overlap_minutes": 30
+  },
+  "public_contact_hint": "Confirm via co-op board handle @maker-annex before meetup."
+}

@@ -1,0 +1,61 @@
+# LoopClear — Pre-Publish Privacy & Safety Checklist
+
+Work through every box before pushing a desk to GitHub Pages. Anything unchecked is a
+reason not to publish.
+
+## 1. Raw personal data — never publish
+
+- [ ] No home address, hostel room number, floor, or building name in `manifest.json`.
+- [ ] `zone.label` is a coarse public place name ("Central Library Steps"), not a doorway.
+- [ ] `zone.lat` / `zone.lon` are rounded to **at most 2–3 decimal places** (~1 km / ~100 m).
+      Four or more decimals can identify a single building; the validator warns above 4.
+- [ ] No phone numbers, personal email addresses, student IDs, or government IDs.
+- [ ] `public_contact_hint` points at a handle you intend to be public (campus board,
+      club account), not a private DM inbox.
+- [ ] Item titles and notes contain no "pickup at my flat" style location details.
+- [ ] Photos are not embedded as data URIs with EXIF GPS intact (strip metadata first).
+
+## 2. Config integrity
+
+- [ ] `desk_id` in `desk.config.json` matches `desk_id` in `manifest.json` and the
+      `<meta name="loopclear-desk-id">` tag in `index.html`.
+- [ ] Every `allowed_peers[].origin` is an exact `https://` origin: no path, no query,
+      no trailing slash, no credentials.
+- [ ] Every `manifest_path` starts with `/`, contains no `..`, and ends in `.json`.
+      Remember `manifest_path` includes the repository prefix
+      (`/repo-name/desk-b/manifest.json`), so several desks may share one origin.
+- [ ] No `http://127.0.0.1:*` or `http://localhost:*` peers remain from local testing.
+- [ ] `limits` are inside the documented clamps (max_hops 2–6, max_peers_per_run ≤ 12,
+      fetch_timeout_ms ≤ 15000, max_manifest_bytes ≤ 262144, min_overlap_minutes 15–720).
+- [ ] No secrets, tokens, or API keys anywhere in the repository.
+
+## 3. Vendored code
+
+- [ ] Ran `node scripts/sync-vendor.mjs` after the last edit to `engine/` or `shared-ui/`.
+- [ ] Ran `node --test tests/cycle-clear.test.mjs` — including the two guard tests that
+      fail if a `vendor/` copy is stale or the CSP disagrees with `desk.config.json`.
+- [ ] CSP `connect-src` in `index.html` lists only `'self'` plus the peer origins you
+      actually intend to fetch. Re-run sync-vendor in **prod** mode before publishing
+      (dev mode injects the local harness origins).
+- [ ] No inline `<script>` or `<style>` blocks and no `style=` attributes were added —
+      they would be blocked by the CSP.
+
+## 4. Honest expectations
+
+- [ ] You understand a static site cannot lock an item: **double-booking is possible**
+      across independently hosted desks.
+- [ ] `commit_swap_leg` is a local record + printable slip in *your* browser. It is not a
+      reservation, not escrow, and not a contract. Clearing browser data erases it.
+- [ ] Every leg will be confirmed out-of-band with the other host before anyone travels.
+- [ ] Meetups happen in a well-lit public daytime location; no cash, no deposits.
+
+## 5. Publish
+
+- [ ] GitHub: `Settings → Pages → Build and deployment → Source: Deploy from a branch`,
+      branch `main`, folder `/ (root)`.
+- [ ] After the first deployment, visit the live URL and load once with **hard refresh**
+      (GitHub Pages can cache for up to ~10 minutes; `Cache-Control` cannot be set on
+      Pages, so stale manifests are a real possibility).
+- [ ] Ask each peer host to add *your* origin to *their* `allowed_peers` — consent cards
+      show `Untrusted peer_hint — BLOCKED` until they do.
+- [ ] Re-run the privacy checklist after every manifest edit.
