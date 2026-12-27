@@ -1,0 +1,26 @@
+    <!-- Assistant mount, written by scripts/build-agentic.mjs. Keep the ids: site.js uses
+         #assistant-status and #agent-app, and the runtime fills the data-ns-slot elements. -->
+    <section class="card" id="assistant" aria-labelledby="assistant-h">
+      <h2 id="assistant-h">Ask <desk_label></h2>
+      <p class="small muted">
+        An assistant that reads this desk, runs the same search the button above runs, verifies a
+        ring against the published rules, and records a commitment slip in this browser. It can
+        also ask the other desks this desk is allowed to ask.
+      </p>
+      <p class="small">
+        Your prompts go to the model provider you choose in the settings below, using your own key,
+        and never to this site's operator. Asking another desk sends it the first line of your
+        question, and only after you agree on a card. Your private limits and your commitment slips
+        stay in this browser: no other desk can see them, and this site never pays, holds an item,
+        or books a room.
+      </p>
+      <p id="assistant-status" class="small muted" role="status">Loading the assistant…</p>
+      <div id="agent-app">
+        <div data-ns-slot="header"></div>
+        <div class="assistant-panels">
+          <div data-ns-slot="chat"></div>
+          <div data-ns-slot="agents"></div>
+        </div>
+        <div data-ns-slot="settings"></div>
+      </div>
+    </section>

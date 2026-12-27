@@ -49,7 +49,38 @@ reason not to publish.
 - [ ] Every leg will be confirmed out-of-band with the other host before anyone travels.
 - [ ] Meetups happen in a well-lit public daytime location; no cash, no deposits.
 
-## 5. Publish
+## 5. Agent layer (optional — only if you publish `agent-manifest.json`)
+
+A published agent network is a **second public surface**: other people's browsers fetch these files
+and run them, so the rules above apply to them too. `loopclear/sites/` is built from a desk folder by
+`npm run build:agentic`; details in `AGENTIC.md`.
+
+- [ ] `agent-manifest.json`, `<network>.hocon`, `<network>.network.json`, `links.json` and the runtime
+      folder all exist in the published folder (a test resolves every reference the page makes).
+- [ ] The manifest's `site.url`, the HOCON's partner URLs, and the page's `allowed_peers` are one list
+      generated from one source — not three lists that can drift apart.
+- [ ] `actions.agentTools` lists only actions the module really registers, and no action that writes
+      can be called by a partner: `bridge/bridge-actions.js` shares reads, and the page's own scan and
+      commitment stay on the page.
+- [ ] `sly_data` passes one named field, or nothing. A visitor's private limits, commitments, name,
+      email and messages are never sent to a partner.
+- [ ] No confirmation dialog or review screen claims "nothing is sent". Say what is sent, and where.
+- [ ] `_headers` (or your host's CORS rules) opens a cross-origin read for **only** the files that are
+      public by design: the manifest, the network file, and `links.json`. A wildcard origin is fine for
+      exactly those, because they carry no personal data and the request sends no credentials — so
+      never add `Credentials`, and never write a rule over a whole tree. If you publish a second desk
+      under one host, give each desk its own rules.
+- [ ] The `llm_router` in the manifest is the router visitors are told about in the settings panel,
+      and `byok_router: true`. The published files must not contain a key — not in the manifest, the
+      network, the prompts, the CSS, or a test fixture.
+- [ ] Irreversible actions are marked `irreversible: true` and show a dialog built from the site's own
+      read-only functions, so the visitor sees the real leg table before anything is written.
+- [ ] The bridge answers a peer that fails to respond with a refusal, never with a partial answer that
+      looks complete.
+- [ ] Run `node conformance/check_site.mjs <your url>` — the organizers' self-check, the same one the
+      judges run.
+
+## 6. Publish
 
 - [ ] GitHub: `Settings → Pages → Build and deployment → Source: Deploy from a branch`,
       branch `main`, folder `/ (root)`.

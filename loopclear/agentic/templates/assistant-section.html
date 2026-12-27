@@ -1,0 +1,35 @@
+<!--
+  Assistant mount for the LoopClear desk page. Placed inside <main>, after the results and
+  before the commitment section, so a visitor finds it where they look for help.
+
+  Keep the ids: site.js writes #assistant-status and the runtime mounts into #agent-app and
+  its data-ns-slot elements. The wording states what the assistant can and cannot do, because
+  the honest limit of this site - no payment, no promise, nothing sent to another desk without
+  a card - is the thing a visitor most needs told before they ask it to act.
+-->
+<section id="assistant" class="assistant card" aria-labelledby="assistant-heading">
+  <h2 id="assistant-heading">Ask <desk_label></h2>
+  <p>
+    This assistant runs in your browser, on this page. It can read what this desk publishes,
+    run the same swap search the Scan button runs, explain one ring leg by leg, and write a
+    commitment slip into this browser. It can also ask the other desks this desk is allowed to
+    ask - which is where it stops being a search box, because that question is sent from your
+    computer and you approve each desk on a card first.
+  </p>
+  <p class="assistant-note">
+    Your messages and this page's data go to the AI provider you choose in the settings below,
+    and your key stays in this browser. Nothing you say is sent to another desk unless you
+    approve that contact. It cannot pay for you, hold an item, escrow anything or book a
+    meetup, and a commitment slip is a note to yourself, not a promise to anyone else. You
+    confirm anything that cannot be undone before it happens.
+  </p>
+  <p id="assistant-status" role="status">Connecting the assistant… If this message stays, the assistant could not load. Every other part of this page still works.</p>
+  <div id="agent-app">
+    <div data-ns-slot="header"></div>
+    <div class="assistant-panels">
+      <div data-ns-slot="chat"></div>
+      <div data-ns-slot="agents"></div>
+    </div>
+    <div data-ns-slot="settings"></div>
+  </div>
+</section>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <link rel="stylesheet" href="./desk-a/vendor/shared-ui/styles.css">
+  <title>LoopClear · three desks, three agent networks</title>
+</head>
+<body>
+  <main class="app" id="main">
+    <section class="card">
+      <h1>LoopClear</h1>
+      <p>
+        Three campus desks that find circular item swaps between each other. Each page publishes
+        an agent network that its own visitors run in their browser, and that the other two
+        desks' assistants can ask - after the visitor approves each contact on a card.
+      </p>
+      <p>
+        Nothing here runs a server, takes payment, or holds personal data. Each desk publishes
+        <code>agent-manifest.json</code>, its network file and <code>links.json</code>.
+      </p>
+      <ul>
+      <li><a href="./desk-a/"><strong>North Hall Desk</strong></a> — publishes Linear Algebra Textbook (5th Ed.), Backup Scientific Calculator (cracked lid); wants Arduino Uno Starter Kit. Network: <code>loopclear_desk_a</code></li>
+      <li><a href="./desk-b/"><strong>Engineering Co-op Desk</strong></a> — publishes Scientific Calculator (fx-991 class); wants Linear Algebra Textbook (any recent edition). Network: <code>loopclear_desk_b</code></li>
+      <li><a href="./desk-c/"><strong>Maker & Study Desk</strong></a> — publishes Uno Microcontroller Starter Kit; wants Scientific Calculator (fx-991 class). Network: <code>loopclear_desk_c</code></li>
+      </ul>
+      <p class="small muted">
+        Start at any desk. The assistant needs your own AI provider key, which stays in this
+        browser; the deterministic search works with no key at all.
+      </p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "networks": {
+    "loopclear_desk_c": {
+      "desk-a": "https://loopclear.github.io/desk-a/loopclear_desk_a", "desk-b": "https://loopclear.github.io/desk-b/loopclear_desk_b"
+    }
+  }
+}

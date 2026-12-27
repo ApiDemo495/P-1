@@ -21,7 +21,7 @@ import {
   validatePrivateLimits,
   parsePeerJson,
 } from '../engine/schema-validator.js';
-import { buildRunSummary } from '../engine/explainer.js';
+import { buildRunSummary, explainRing as explainRingDetails, explainTradeoffs } from '../engine/explainer.js';
 import { renderRingGraph, renderGraphLegend } from './ring-svg.js';
 import {
   openCommitModal,
@@ -29,6 +29,7 @@ import {
   loadCommitments,
   clearCommitments,
   findCommitmentByRing,
+  recordCommitment as recordCommitmentShared,
 } from './commit-slip.js';
 import { getDemoManifest, getDemoConfig } from './demo-fixtures.js';
 
@@ -57,6 +58,13 @@ function formatWindow(window) {
   return `${window.day} ${window.start}-${window.end}${sign}`;
 }
 
+// The peer fetch lives in engine/peer-fetch.js so the action bridge (which has no page)
+// can use the same hardened fetch. Re-exported here for the pages and tests that import it
+// from the flow module.
+import { fetchPeerManifest } from '../engine/peer-fetch.js';
+
+export { fetchPeerManifest };
+
 /* ------------------------------------------------------------------ */
 /* hardened same-origin bootstrap                                      */
 /* ------------------------------------------------------------------ */
@@ -78,121 +86,6 @@ async function fetchOwnJson(path) {
   const parsed = parsePeerJson(text, { maxBytes: 262144 });
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.data;
-}
-
-/* ------------------------------------------------------------------ */
-/* hardened peer fetch                                                 */
-/* ------------------------------------------------------------------ */
-
-function concatChunks(chunks) {
-  let total = 0;
-  for (const chunk of chunks) total += chunk.byteLength;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-/**
- * Fetch a peer manifest with strict hardening:
- * exact-origin allowlist re-check, CORS, no credentials, no referrer,
- * redirect:'error', no-store, AbortController timeout, incremental byte cap,
- * application/json content-type, strict JSON parse.
- */
-export async function fetchPeerManifest(url, options = {}) {
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 5000;
-  const maxBytes = Number.isFinite(options.maxBytes) ? options.maxBytes : 65536;
-  const allowedOrigins = Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [];
-  const expectedOrigin = typeof options.expectedOrigin === 'string' ? options.expectedOrigin : null;
-  const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : (typeof fetch === 'function' ? fetch : null);
-  const baseUrl = typeof options.baseUrl === 'string'
-    ? options.baseUrl
-    : (typeof window !== 'undefined' && window.location ? window.location.href : undefined);
-
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(url, baseUrl);
-  } catch {
-    return { ok: false, error: 'Invalid peer URL.' };
-  }
-  // Allowlist check #2: immediately before fetch().
-  if (expectedOrigin && parsedUrl.origin !== expectedOrigin) {
-    return { ok: false, error: `Origin mismatch: ${parsedUrl.origin} !== ${expectedOrigin}` };
-  }
-  if (allowedOrigins.length > 0 && !allowedOrigins.includes(parsedUrl.origin)) {
-    return { ok: false, error: `Origin ${parsedUrl.origin} is not in the host allowlist.` };
-  }
-  if (!fetchImpl) {
-    return { ok: false, error: 'No fetch implementation available.' };
-  }
-
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  try {
-    const response = await fetchImpl(url, {
-      method: 'GET',
-      mode: 'cors',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      redirect: 'error',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      return { ok: false, error: `HTTP ${response.status}`, status: response.status };
-    }
-    const contentType = response.headers.get('content-type') || '';
-    if (!/application\/json/i.test(contentType)) {
-      return { ok: false, error: `Content-Type "${contentType}" is not application/json.`, status: response.status };
-    }
-
-    let text;
-    let bytes = 0;
-    if (response.body && typeof response.body.getReader === 'function') {
-      const reader = response.body.getReader();
-      const chunks = [];
-      const decoder = new TextDecoder();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        if (bytes > maxBytes) {
-          try {
-            await reader.cancel();
-          } catch {
-            /* ignore */
-          }
-          return { ok: false, error: `Payload exceeds the ${maxBytes}-byte cap.`, status: response.status, bytes };
-        }
-        chunks.push(value);
-      }
-      text = decoder.decode(concatChunks(chunks));
-    } else {
-      text = await response.text();
-      bytes = new TextEncoder().encode(text).length;
-      if (bytes > maxBytes) {
-        return { ok: false, error: `Payload exceeds the ${maxBytes}-byte cap.`, status: response.status, bytes };
-      }
-    }
-
-    const parsedJson = parsePeerJson(text, { maxBytes });
-    if (!parsedJson.ok) return { ok: false, error: parsedJson.error, status: response.status, bytes };
-    return { ok: true, data: parsedJson.data, bytes, status: response.status };
-  } catch (err) {
-    if (timedOut) return { ok: false, error: `Timed out after ${timeoutMs} ms.` };
-    if (err && err.name === 'AbortError') return { ok: false, error: 'Fetch aborted.' };
-    return { ok: false, error: err && err.message ? err.message : 'Network error.' };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -231,6 +124,10 @@ const state = {
   desks: [],
   audit: [],
   scanning: false,
+  // Bumped by every operation that changes what the page shows or stores, so an agent
+  // (or another tab) can detect that state moved underneath it and refuse a stale write.
+  version: 0,
+  results: null,
   demo: Boolean(demoToggle && demoToggle.checked),
   // Engine ceilings. Kept on state so a developer (and tests/browser-flow.test.mjs) can
   // lower them and watch the partial-results notices render from the real code path.
@@ -577,6 +474,15 @@ function renderOwnDesk() {
 function renderResults(summary, ringsResult, evaluation, demo) {
   const statsRoot = document.getElementById('summary-stats');
   clear(statsRoot);
+  // Publish the run for the site actions, so an assistant reads exactly what the page
+  // shows rather than a second, re-derived answer.
+  state.results = {
+    at: new Date().toISOString(),
+    demo: Boolean(demo),
+    summary,
+    rings: ringsResult.rings,
+    evaluation,
+  };
 
   // Notices above the stats grid are keyed so re-scanning replaces rather than stacks them.
   const notices = [];
@@ -1178,7 +1084,11 @@ async function init() {
     if (toggle) toggle.checked = window.localStorage.getItem(limitsModeKey()) === 'local';
   }
 
-  const saveOnInput = () => saveLimitsFromForm();
+  // The form and the assistant go through the same functions, so both obey the same rules.
+  const saveOnInput = () => {
+    saveLimitsFromForm();
+    DeskPage.touch();
+  };
   for (const id of ['pl-max-distance', 'pl-min-condition', 'pl-min-overlap', 'pl-blocked', 'pl-excluded']) {
     document.getElementById(id).addEventListener('input', saveOnInput);
     document.getElementById(id).addEventListener('change', saveOnInput);
@@ -1186,8 +1096,12 @@ async function init() {
   document.getElementById('pl-storage-toggle').addEventListener('change', () => {
     saveLimitsFromForm();
   });
-  document.getElementById('pl-clear').addEventListener('click', clearAllLocalData);
-  document.getElementById('scan-btn').addEventListener('click', runScan);
+  document.getElementById('pl-clear').addEventListener('click', () => {
+    clearAllLocalData();
+    DeskPage.touch();
+  });
+  // Same entry point the agent action uses: one consent-gated scan, not two.
+  document.getElementById('scan-btn').addEventListener('click', () => DeskPage.startScan());
 
   setStatus('Ready. Zero cross-origin requests have been made.');
 }
@@ -1203,3 +1117,486 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
 
 // Exported for tests and advanced embedding.
 export { runScan, analyze, state };
+
+/* ------------------------------------------------------------------ */
+/* page facade for site actions (agentify-website)                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Read the private limits currently in effect, in the form the page itself uses.
+ *
+ * :return: The stored limits object, or null when none are stored or usable.
+ */
+function readStoredLimits() {
+  return readPrivateLimits();
+}
+
+/**
+ * The desk page as an object other code can drive: the same methods the page's own
+ * buttons call, so the assistant and a visitor share one set of rules.
+ *
+ * Every operation returns plain JSON data. A refusal returns {ok: false, reason}
+ * without changing anything; a throw means an unexpected failure, which the runtime
+ * reports as an unknown outcome.
+ */
+export class DeskPage {
+  /**
+   * Bump the page version after a change.
+   */
+  static touch() {
+    state.version += 1;
+    return state.version;
+  }
+
+  /**
+   * Read the desk's published facts and this page's current state.
+   *
+   * :return: Plain JSON state, versioned for stale-write checks.
+   */
+  static getState() {
+    const manifest = state.manifest || {};
+    const results = state.results;
+    const real = DeskPage.safe(() => loadCommitments(deskId, false), []);
+    const demoRecords = DeskPage.safe(() => loadCommitments(deskId, true), []);
+    return {
+      ok: true,
+      version: state.version,
+      desk_id: deskId,
+      display_name: manifest.display_name || deskId,
+      page_url: typeof document !== 'undefined' && document.URL ? document.URL : '',
+      offline_preview: Boolean(state.demo),
+      published: {
+        haves: (manifest.haves || []).map((h) => ({
+          item_id: h.item_id,
+          canonical_key: h.canonical_key,
+          title: h.title,
+          condition_tier: h.condition_tier,
+          quantity: h.quantity,
+        })),
+        wants: (manifest.wants || []).map((w) => ({
+          want_id: w.want_id,
+          canonical_key: w.canonical_key,
+          title: w.title,
+          min_condition: w.min_condition,
+        })),
+        pickup_windows: (manifest.rules && manifest.rules.pickup_windows) || [],
+        rules: manifest.rules || {},
+        zone: manifest.zone ? { label: manifest.zone.label, precision_note: manifest.zone.precision_note } : null,
+      },
+      allowed_peers: state.config
+        ? state.config.allowed_peers.map((peer) => ({ desk_id: peer.desk_id, label: peer.label, origin: peer.origin }))
+        : [],
+      scan: results
+        ? {
+            done: true,
+            at: results.at,
+            offline_preview: results.demo,
+            valid_legs: results.evaluation.validEdges.map((edge) => ({
+              edge_id: edge.edge_id,
+              from_desk: edge.from_desk,
+              to_desk: edge.to_desk,
+              canonical_key: edge.canonical_key,
+              title: edge.title,
+              distance_km: edge.distance_km_display,
+              overlap_minutes: edge.overlap_minutes,
+            })),
+            rejected_legs: (results.evaluation.edgeDiagnostics || []).map((edge) => ({
+              edge_id: edge.edge_id,
+              from_desk: edge.from_desk,
+              to_desk: edge.to_desk,
+              item: edge.title,
+              reasons: edge.reasons || edge.failed_checks || [],
+            })),
+            rings: results.rings.map((ring) => ({
+              ring_id: ring.ring_id,
+              desk_cycle: ring.desk_cycle,
+              cycle: ring.desk_cycle_display,
+              hop_count: ring.hop_count,
+              bottleneck_overlap_minutes: ring.bottleneck_overlap_minutes,
+              total_distance_km: ring.total_distance_km_display,
+              already_recorded: Boolean(findCommitmentByRing(deskId, ring.ring_id, results.demo)),
+            })),
+            partial: {
+              edges_truncated: Boolean(results.summary.stats.candidateEdgesTruncated),
+              search_truncated: Boolean(results.summary.stats.truncated),
+              truncation_reason: results.summary.stats.truncationReason || null,
+            },
+          }
+        : { done: false, valid_legs: [], rejected_legs: [], rings: [] },
+      commitments: {
+        real: real.map((record) => ({ slip_ref: record.slip_ref, ring_id: record.ring.ring_id, cycle: record.ring.desk_cycle_display })),
+        demo: demoRecords.map((record) => ({ slip_ref: record.slip_ref, ring_id: record.ring.ring_id, cycle: record.ring.desk_cycle_display })),
+      },
+      private_limits_in_effect: readStoredLimits(),
+      limits_warning: state.limitsProblem || null,
+      limits_matched_nothing: state.ineffectiveLimits || { blocked: [], excluded: [] },
+      not_supported: [
+        'No payment, escrow or contract of any kind.',
+        'No server, no account, no cross-device sync: commitments live in this browser only.',
+        'Two people can still commit the same item; the site cannot prevent double-booking.',
+        'No global directory of desks: only the desk_ids and origins this desk lists as allowed peers.',
+      ],
+    };
+  }
+
+  /**
+   * Run a scan through the page's own consent-gated path and wait for it to finish.
+   *
+   * :return: Promise of the scan summary as plain data.
+   */
+  static async startScan() {
+    if (state.scanning) {
+      return { ok: false, reason: 'A scan is already running. Wait for it and read the results.' };
+    }
+    await runScan();
+    DeskPage.touch();
+    const results = state.results;
+    if (!results) {
+      return { ok: false, reason: 'The scan produced no results. Read website_get_desk_state for the status line.' };
+    }
+    return {
+      ok: true,
+      version: state.version,
+      offline_preview: results.demo,
+      rings: results.rings.map((ring) => ring.desk_cycle_display),
+      valid_legs: results.evaluation.validEdges.length,
+      rejected_legs: results.evaluation.rejectedEdges.length,
+      partial: {
+        edges_truncated: Boolean(results.summary.stats.candidateEdgesTruncated),
+        search_truncated: Boolean(results.summary.stats.truncated),
+      },
+      note: 'Each peer contact went through the page consent card the visitor answered.',
+    };
+  }
+
+  /**
+   * Replace the visitor's private deal limits, through the page's own validator.
+   *
+   * :param object input: max_distance_km, min_condition, min_overlap_minutes,
+   *   blocked_desk_ids, excluded_canonical_keys.
+   * :return: {ok: true, applied} or {ok: false, reason}.
+   */
+  static setPrivateLimits(input = {}) {
+    const current = readStoredLimits() || {
+      private_max_distance_km: null,
+      private_min_condition_tier: null,
+      private_min_overlap_minutes: null,
+      blocked_desk_ids: [],
+      excluded_canonical_keys: [],
+    };
+    const candidate = {
+      private_max_distance_km: input.max_distance_km === undefined ? current.private_max_distance_km : input.max_distance_km,
+      private_min_condition_tier: input.min_condition === undefined ? current.private_min_condition_tier : input.min_condition,
+      private_min_overlap_minutes: input.min_overlap_minutes === undefined ? current.private_min_overlap_minutes : input.min_overlap_minutes,
+      blocked_desk_ids: input.blocked_desk_ids === undefined ? current.blocked_desk_ids : input.blocked_desk_ids,
+      excluded_canonical_keys: input.excluded_canonical_keys === undefined ? current.excluded_canonical_keys : input.excluded_canonical_keys,
+    };
+    const validated = validatePrivateLimits(candidate);
+    if (!validated.ok) {
+      return { ok: false, reason: validated.errors.map((e) => e.message).join(' ') };
+    }
+    persistPrivateLimits(validated.data, currentLimitsMode());
+    writeLimitsForm(validated.data);
+    DeskPage.touch();
+    if (state.desks.length > 0) analyze(state.desks, state.demo);
+    return {
+      ok: true,
+      version: state.version,
+      applied: validated.data,
+      rings_now: state.results ? state.results.rings.length : null,
+      note: 'Limits stay in this browser. They only hide results here; they change nothing on any other desk.',
+    };
+  }
+
+  /**
+   * Explain one ring from the current results, using the deterministic explainer only.
+   *
+   * :param string ringId: The ring_id exactly as returned by a scan.
+   * :return: The grounded explanation, or a refusal naming the rings that do exist.
+   */
+  static explainRing(ringId) {
+    const results = state.results;
+    if (!results || results.rings.length === 0) {
+      return { ok: false, reason: 'No ring has been found yet on this page. Call website_start_scan first.' };
+    }
+    const ring = results.rings.find((item) => item.ring_id === ringId);
+    if (!ring) {
+      return {
+        ok: false,
+        reason: `No ring with that id in this page's current results. The rings now are: ${results.rings
+          .map((item) => item.desk_cycle_display)
+          .join('; ')}.`,
+      };
+    }
+    return {
+      ok: true,
+      ring_id: ring.ring_id,
+      cycle: ring.desk_cycle_display,
+      hops: ring.hop_count,
+      bottleneck_overlap_minutes: ring.bottleneck_overlap_minutes,
+      total_distance_km: ring.total_distance_km_display,
+      shared_meetup_window: formatSlot(ring.shared_slot_overlap, hostOffsetMinutes()),
+      already_recorded: Boolean(findCommitmentByRing(deskId, ring.ring_id, results.demo)),
+      legs: ring.edges.map((edge) => ({
+        from_desk: edge.from_desk,
+        to_desk: edge.to_desk,
+        title: edge.title,
+        canonical_key: edge.canonical_key,
+        condition_tier: edge.condition_tier,
+        min_condition_required: edge.min_condition,
+        overlap_minutes: edge.overlap_minutes,
+        distance_km: edge.distance_km_display,
+        meetup_window: formatSlot(edge.best_slot, hostOffsetMinutes()),
+      })),
+      // Trade-offs are about this ring relative to the others the same scan found, so the whole
+      // result set goes in and the chosen ring is named first.
+      // explainRing gives this ring's own trade-offs and honesty notes; explainTradeoffs compares
+      // it with the other rings the same scan found. Both are the engine's words, not the model's.
+      tradeoffs: DeskPage.safe(() => explainRingDetails(ring, {
+        hostDeskId: deskId,
+        hostOffsetMinutes: hostOffsetMinutes(),
+        desksById: Object.fromEntries(state.desks.map((item) => [item.desk_id, item])),
+      }).tradeoffs, []),
+      honesty_notes: DeskPage.safe(() => explainRingDetails(ring, {}).honestyNotes, []),
+      compared_with_other_rings: DeskPage.safe(() => explainTradeoffs(results.rings), null),
+      rejected_legs_for_this_pairing: (results.evaluation.edgeDiagnostics || [])
+        .filter((edge) => ring.desk_cycle.includes(edge.from_desk) && ring.desk_cycle.includes(edge.to_desk))
+        .map((edge) => `${edge.from_desk} -> ${edge.to_desk} (${edge.title}): ${(edge.reasons || edge.failed_checks || []).join('; ')}`),
+      deterministic_note: 'These numbers come from the published manifests and the rule engine, not from a model.',
+    };
+  }
+
+  /**
+   * Answer, without contacting anyone, whether a named item could ever reach this desk.
+   *
+   * Reads the published item graph that is already in this page and follows the gives that
+   * would have to work, so a visitor's question about one item does not trigger a scan of
+   * three other desks' sites. It checks only which desk holds what and which desk wants it:
+   * the windows, distances and condition tiers are checked by the engine, so a chain that
+   * closes here still has to be verified with website_explain_ring.
+   *
+   * :param string canonicalKey: The item's canonical key, as published.
+   * :return: The holders, the chains and the missing link, or a refusal listing real keys.
+   */
+  static findRingForItem(canonicalKey) {
+    const key = typeof canonicalKey === 'string' ? canonicalKey.trim() : '';
+    if (!key) {
+      return { ok: false, reason: 'No item key was given. Read website_get_desk_state and pass a canonical_key verbatim.' };
+    }
+    if (state.desks.length === 0) {
+      return {
+        ok: false,
+        reason: 'This page has not read any desk yet, so the item graph is empty. Call website_run_ring_scan, which asks the visitor first.',
+      };
+    }
+    const published = DeskPage.safe(() => DeskPage.itemGraph(), {});
+    const keys = Object.keys(published).sort();
+    if (!Object.hasOwn(published, key)) {
+      return {
+        ok: false,
+        reason: `No desk this page knows about publishes "${key}". The keys in the published graph are: ${keys.join(', ') || 'none'}.`,
+      };
+    }
+    const holders = published[key].holders;
+    if (holders.length === 0) {
+      return {
+        ok: false,
+        reason: `No desk this page knows about has "${key}" to give, so no ring can deliver it. Desks that want it: ${published[key].wanters.join(', ') || 'none'}.`,
+      };
+    }
+    const maxHops = state.config ? state.config.limits.max_hops : 4;
+    const chains = [];
+    const missing = [];
+    for (const holder of holders) {
+      if (holder === deskId) {
+        chains.push({ chain: [`${deskId} keeps ${key}`], closes: true, note: 'This desk already has the item, so no ring is needed.' });
+        continue;
+      }
+      // Who must receive the item, and can the gives hand it back round to the holder?
+      const path = DeskPage.safe(() => DeskPage.traceChain(holder, key, maxHops), null);
+      if (!path) {
+        missing.push(`${key} cannot travel from ${holder} back to ${deskId} through the published wants: ${DeskPage.deadEnd(holder, key)}`);
+        continue;
+      }
+      chains.push({ chain: path, closes: true, note: 'The published wants allow a cycle. The rule engine still has to confirm each leg.' });
+    }
+    return {
+      ok: true,
+      canonical_key: key,
+      holders,
+      wanters: published[key].wanters,
+      possible_rings: chains,
+      no_ring_because: missing,
+      checked_without_contact: true,
+      note: 'This answer came from the item graph already in this page. No request was sent, no consent card appeared, and no window, distance or condition rule was applied.',
+    };
+  }
+
+  /**
+   * Build the published item graph: for each key, who has it and who wants it.
+   *
+   * :return: Object of canonical_key to {holders, wanters}.
+   */
+  static itemGraph() {
+    const graph = {};
+    for (const manifest of state.desks) {
+      const who = manifest.desk_id;
+      for (const have of manifest.haves || []) {
+        const node = (graph[have.canonical_key] = graph[have.canonical_key] || { holders: [], wanters: [] });
+        if (!node.holders.includes(who)) node.holders.push(who);
+      }
+      for (const want of manifest.wants || []) {
+        const node = (graph[want.canonical_key] = graph[want.canonical_key] || { holders: [], wanters: [] });
+        if (!node.wanters.includes(who)) node.wanters.push(who);
+      }
+    }
+    return graph;
+  }
+
+  /**
+   * Follow the published wants from one holder until the gives reach this desk and close.
+   *
+   * :param string holder: The desk that has the item.
+   * :param string key: The canonical key being moved.
+   * :param number maxHops: The configured hop ceiling.
+   * :return: A list of readable legs, or null when no cycle closes.
+   */
+  static traceChain(holder, key, maxHops) {
+    const graph = DeskPage.itemGraph();
+    const gives = {};
+    for (const manifest of state.desks) {
+      for (const have of manifest.haves || []) {
+        for (const want of graph[have.canonical_key].wanters) {
+          if (want !== manifest.desk_id) continue;
+          (gives[manifest.desk_id] = gives[manifest.desk_id] || []).push({ to: want, key: have.canonical_key });
+        }
+      }
+    }
+    const queue = [[{ from: holder, to: null, key }]];
+    const seen = new Set([holder]);
+    while (queue.length > 0) {
+      const path = queue.shift();
+      if (path.length > maxHops) continue;
+      const last = path[path.length - 1];
+      const from = last.to || holder;
+      if (last.to === null && from !== holder) continue;
+      for (const step of gives[from] || []) {
+        const leg = { from, to: step.to, key: step.key };
+        if (step.to === holder) return [...path.slice(0, path.length - 1), leg].map((x) => `${x.from} gives ${x.key} to ${x.to}`);
+        if (seen.has(step.to) || path.length >= maxHops) continue;
+        seen.add(step.to);
+        queue.push([...path, leg]);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Name the link that stops a chain from closing, for the refusal text.
+   *
+   * :param string holder: The desk holding the item.
+   * :param string key: The canonical key.
+   * :return: A short reason.
+   */
+  static deadEnd(holder, key) {
+    const graph = DeskPage.itemGraph();
+    const wanters = (graph[key] && graph[key].wanters) || [];
+    if (wanters.length === 0) return `no desk wants "${key}"`;
+    if (!wanters.includes(deskId)) return `this desk (${deskId}) is not among the desks that want it`;
+    return `no chain of published gives leads from ${holder} back to ${deskId}`;
+  }
+
+  /**
+   * Ring ids available for a commitment right now, for argument enums and previews.
+   *
+   * :return: List of {ring_id, cycle, already_recorded}.
+   */
+  static ringOptions() {
+    const results = state.results;
+    if (!results) return [];
+    return results.rings.map((ring) => ({
+      ring_id: ring.ring_id,
+      cycle: ring.desk_cycle_display,
+      already_recorded: Boolean(findCommitmentByRing(deskId, ring.ring_id, results.demo)),
+    }));
+  }
+
+  /**
+   * Record a local commitment slip for a ring, with the page's own rules.
+   *
+   * :param {{ringId: string, expectedVersion: number}} args
+   * :return: The slip receipt, or the site's refusal.
+   */
+  static async recordCommitment(args = {}) {
+    const results = state.results;
+    if (!results || results.rings.length === 0) {
+      return { ok: false, reason: 'No ring has been found yet on this page. Call website_start_scan first.' };
+    }
+    if (
+      Number.isFinite(args.expectedVersion)
+      && args.expectedVersion !== state.version
+    ) {
+      return {
+        ok: false,
+        reason: `The page changed since you read it (version ${args.expectedVersion}, now ${state.version}). Read website_get_desk_state again before recording.`,
+      };
+    }
+    const ring = results.rings.find((item) => item.ring_id === args.ringId);
+    if (!ring) {
+      return { ok: false, reason: 'That ring id is not in this page\u2019s current results. Read the state and use one of the listed ids.' };
+    }
+    const outcome = await recordCommitmentShared({
+      ring,
+      hostDeskId: deskId,
+      hostOffsetMinutes: hostOffsetMinutes(),
+      demo: results.demo,
+      contactHint: state.config ? state.config.public_contact_hint : '',
+    });
+    if (!outcome.ok) return outcome;
+    DeskPage.touch();
+    renderCommitment(outcome.record);
+    return {
+      ok: true,
+      slip_ref: outcome.record.slip_ref,
+      cycle: ring.desk_cycle_display,
+      offline_preview: outcome.record.demo,
+      stored_in: outcome.record.demo ? 'this browser, demo log' : 'this browser, local commitment log',
+      meaning: 'A local note of what this visitor intends to do. It is not a contract, not escrow, and not visible to any other desk.',
+      version: state.version,
+    };
+  }
+
+  /**
+   * Erase this desk's local data, when the visitor has already confirmed it.
+   *
+   * :return: {ok: true} or a refusal.
+   */
+  static clearLocalData() {
+    clearAllLocalData();
+    DeskPage.touch();
+    return {
+      ok: true,
+      version: state.version,
+      note: 'Private limits and commitment slips for this desk are gone from this browser. Nothing was sent anywhere.',
+    };
+  }
+
+  /**
+   * Run a read-only helper without letting a throw break an agent turn.
+   *
+   * :param function fn: The call.
+   * :param fallback: Value to return when it throws.
+   * :return: The value, or fallback.
+   */
+  static safe(fn, fallback) {
+    try {
+      return fn();
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+/** The page object the actions module and site.js import. */
+export const App = { page: DeskPage };
+

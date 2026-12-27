@@ -31,6 +31,7 @@ export const DEV_ORIGINS = [
 
 export const VENDOR_FILES = [
   'engine/cycle-clear.js',
+  'engine/peer-fetch.js',
   'engine/schema-validator.js',
   'engine/explainer.js',
   'shared-ui/styles.css',

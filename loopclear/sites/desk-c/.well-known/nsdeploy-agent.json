@@ -1,0 +1,7 @@
+{
+  "protocol": "nsdeploy-agent-mcp/v1",
+  "network": "loopclear_desk_c",
+  "front_man": "loopclear_desk_c_router",
+  "available": false,
+  "reason": "This desk is published as ordinary static files, with no application host to run an MCP facade. The agent network itself is published, and any browser can run it."
+}

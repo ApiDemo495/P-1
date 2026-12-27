@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "loopclear_desk_c",
+      "front_man": "loopclear_desk_c_router",
+      "aliases": [
+        "loopclear_desk_c",
+        "loopclear_desk c"
+      ],
+      "url": "loopclear_desk_c"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

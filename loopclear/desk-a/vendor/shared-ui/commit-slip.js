@@ -265,6 +265,85 @@ function trapTab(modal, event) {
  * Open the accessible commitment confirmation modal.
  * @returns {{ close: Function }}
  */
+/**
+ * Build and store one commitment record. Shared by the commit modal and by the agent
+ * site action, so an assistant can never apply weaker rules than a visitor clicking the
+ * button: same ring lookup, same duplicate refusal, same snapshot and slip reference.
+ *
+ * :param {{ring: object, hostDeskId: string, hostOffsetMinutes?: number, demo?: boolean,
+ *   contactHint?: string}} options
+ * :return: Promise resolving to {ok: true, record} or {ok: false, reason}.
+ */
+export async function recordCommitment({ ring, hostDeskId, hostOffsetMinutes = 0, demo = false, contactHint = '' }) {
+  if (!ring || !ring.ring_id) {
+    return { ok: false, reason: 'No ring was given. Ask for a ring id from the current results.' };
+  }
+  if (!hostDeskId) {
+    return { ok: false, reason: 'This page does not know which desk it belongs to.' };
+  }
+  const existing = findCommitmentByRing(hostDeskId, ring.ring_id, demo);
+  if (existing) {
+    return {
+      ok: false,
+      reason: `This ring is already recorded locally as ${existing.slip_ref}. Clear local data first if you mean to replace it.`,
+    };
+  }
+  const available = cryptoAvailability();
+  if (!available.ok) {
+    return {
+      ok: false,
+      reason: `Recording a commitment needs Web Crypto (${available.missing.join(', ')}), which this page does not have. It needs a secure context.`,
+    };
+  }
+  const nonce = randomNonce();
+  const committedAt = new Date().toISOString();
+  const snapshot = buildSlipSnapshot({ ring, demo, committedAt, nonce });
+  const slipRef = await computeSlipRef(snapshot);
+  const record = {
+    slip_ref: slipRef,
+    committed_at: committedAt,
+    nonce,
+    demo: Boolean(demo),
+    ring: {
+      ring_id: ring.ring_id,
+      desk_cycle: ring.desk_cycle,
+      desk_cycle_display: ring.desk_cycle_display,
+      hop_count: ring.hop_count,
+      bottleneck_overlap_minutes: ring.bottleneck_overlap_minutes,
+      total_distance_km_display: ring.total_distance_km_display,
+      shared_slot_overlap: ring.shared_slot_overlap,
+      edges: ring.edges,
+    },
+    snapshot,
+    hostDeskId,
+    hostOffsetMinutes,
+    contactHint,
+  };
+  const saved = saveCommitment(hostDeskId, record, demo);
+  if (saved && saved.ok === false) {
+    return { ok: false, reason: saved.reason || 'This browser refused to store the commitment.' };
+  }
+  return { ok: true, record };
+}
+
+/**
+ * Report a refused or failed commitment inside the open modal.
+ *
+ * :param string message: The reason to show.
+ */
+function showCommitError(message) {
+  const backdrop = document.querySelector ? document.querySelector('.modal-backdrop') : null;
+  const target = backdrop || (typeof document !== 'undefined' ? document.body : null);
+  if (!target) return;
+  const existing = target.querySelector ? target.querySelector('.commit-error') : null;
+  if (existing) existing.remove();
+  const note = el('p', 'notice notice--danger commit-error', message);
+  note.setAttribute('role', 'alert');
+  const confirmButton = target.querySelector ? target.querySelector('.modal__actions') : null;
+  if (confirmButton) confirmButton.appendChild(note);
+  else target.appendChild(note);
+}
+
 export function openCommitModal({ ring, desksById = {}, hostDeskId, hostOffsetMinutes = 0, demo = false, contactHint = '', onConfirmed = () => {} }) {
   const backdrop = el('div', 'modal-backdrop');
   const modal = el('div', 'modal');
@@ -428,31 +507,12 @@ export function openCommitModal({ ring, desksById = {}, hostDeskId, hostOffsetMi
     confirmBtn.disabled = true;
     confirmBtn.textContent = 'Recording…';
     try {
-      const nonce = randomNonce();
-      const committedAt = new Date().toISOString();
-      const snapshot = buildSlipSnapshot({ ring, demo, committedAt, nonce });
-      const slipRef = await computeSlipRef(snapshot);
-      const record = {
-        slip_ref: slipRef,
-        committed_at: committedAt,
-        nonce,
-        demo: Boolean(demo),
-        ring: {
-          ring_id: ring.ring_id,
-          desk_cycle: ring.desk_cycle,
-          desk_cycle_display: ring.desk_cycle_display,
-          hop_count: ring.hop_count,
-          bottleneck_overlap_minutes: ring.bottleneck_overlap_minutes,
-          total_distance_km_display: ring.total_distance_km_display,
-          shared_slot_overlap: ring.shared_slot_overlap,
-          edges: ring.edges,
-        },
-        snapshot,
-        hostDeskId,
-        hostOffsetMinutes,
-        contactHint,
-      };
-      saveCommitment(hostDeskId, record, demo);
+      const outcome = await recordCommitment({ ring, hostDeskId, hostOffsetMinutes, demo, contactHint });
+      if (!outcome.ok) {
+        showCommitError(outcome.reason);
+        return;
+      }
+      const record = outcome.record;
       close();
       onConfirmed(record);
     } catch (err) {

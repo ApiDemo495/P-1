@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "desk_id": "desk-a",
+  "display_name": "North Hall Desk",
+  "updated_at": "2026-12-20T10:00:00Z",
+  "zone": {
+    "label": "Campus North Gate",
+    "lat": 20.0,
+    "lon": 75.0,
+    "precision_note": "Illustrative rounded zone coordinate (2 decimal places), not a home address or room number."
+  },
+  "rules": {
+    "max_distance_km": 5,
+    "min_overlap_minutes": 30,
+    "max_hops": 4,
+    "pickup_windows": [
+      { "day": "Sat", "start": "10:00", "end": "14:00", "utc_offset": "+05:30" },
+      { "day": "Mon", "start": "17:00", "end": "20:00", "utc_offset": "+05:30" }
+    ]
+  },
+  "haves": [
+    {
+      "item_id": "a-lin-alg",
+      "canonical_key": "linear-alg-textbook-5e",
+      "title": "Linear Algebra Textbook (5th Ed.)",
+      "item_type": "physical",
+      "condition_tier": 3,
+      "condition_note": "Like New — minimal markings",
+      "quantity": 1
+    },
+    {
+      "item_id": "a-worn-calc",
+      "canonical_key": "sci-calc-fx991",
+      "title": "Backup Scientific Calculator (cracked lid)",
+      "item_type": "physical",
+      "condition_tier": 1,
+      "condition_note": "Fair — cracked lid, fully working",
+      "quantity": 1
+    }
+  ],
+  "wants": [
+    {
+      "want_id": "a-want-arduino",
+      "canonical_key": "arduino-uno-starter-kit",
+      "title": "Arduino Uno Starter Kit",
+      "item_type": "physical",
+      "min_condition": 2,
+      "max_distance_km": 5,
+      "min_overlap_minutes": 30,
+      "notes": "Prefer a complete starter kit."
+    }
+  ],
+  "peer_hints": [
+    { "desk_id": "desk-b", "manifest_url": "https://loopclear.github.io/desk-b/manifest.json" },
+    { "desk_id": "desk-c", "manifest_url": "https://loopclear.github.io/desk-c/manifest.json" }
+  ]
+}

@@ -1,0 +1,654 @@
+/**
+ * LoopClear - the agent layer, executed.
+ *
+ * These tests boot the *built* desk page (sites/desk-a) inside the same Node DOM harness the
+ * browser-flow suite uses, register its published site actions with the reference runtime's real
+ * ActionRegistry, and then call those actions the way an agent turn would. Nothing here mocks the
+ * engine: an action that reports a ring is proving that the deterministic rule engine ran, and an
+ * action that refuses is proving the page refused, not the test.
+ *
+ * What this covers, and what it does not:
+ * - covered: action effects and schemas, consent gating of the agent scan path, stale-version and
+ *   duplicate refusals, the confirmation dialog's contents, bridge reads with no page present,
+ *   manifest and network parity, published CSP and CORS headers, and the absence of secrets.
+ * - not covered: real Chrome behaviour, CSS layout, and a live model. The runtime here is the
+ *   upstream reference runtime, unmodified (agentic/runtime/, checked by the checksum test).
+ *
+ * Run: node --test tests/agent-layer.test.mjs
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { createDom, install, jsonResponse, errorResponse } from './dom-harness.mjs';
+import { ActionRegistry } from '../agentic/runtime/actions.js';
+import { AgentNetwork, validateNetwork } from '../agentic/runtime/kernel.js';
+import { buildToolTable } from '../agentic/runtime/runner.js';
+import { parseHocon } from '../agentic/runtime/hocon.js';
+import { safeName } from '../agentic/runtime/runner.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SITES = path.join(ROOT, 'sites');
+const HOST = 'https://loopclear.github.io';
+// The built page is served from its own folder, so the desk's published base is that path.
+const BASES = { 'desk-a': '/desk-a', 'desk-b': '/desk-b', 'desk-c': '/desk-c' };
+
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+}
+
+/**
+ * Serve the published files, mapping the production URLs back onto this repository.
+ *
+ * A desk's published config names loopclear.github.io as the peer origin, which is exactly what a
+ * judge's browser will fetch. Here that same URL is answered from the repo folder, so a test run
+ * exercises the shipped origins and paths instead of a local rewrite of them.
+ */
+function siteFetch(route) {
+  const url = new URL(route);
+  // In Node, new URL("../manifest.json", import.meta.url) is a file: URL, because there is no
+  // HTTP origin to resolve against. A browser resolves the same expression to the published
+  // origin, so the test answers the file: form with the file the published site would serve.
+  if (url.protocol === 'file:') {
+    const local = decodeURIComponent(url.pathname);
+    const marker = '/sites/';
+    const at = local.indexOf(marker);
+    if (at < 0) return null;
+    return serve(local.slice(at + marker.length));
+  }
+  if (url.origin !== HOST) return null;
+  return serve(url.pathname.replace(/^\//, ''));
+}
+
+/**
+ * Answer one published path from the folder that holds it.
+ *
+ * :param string rel: A path like "desk-a/manifest.json".
+ * :return: {json} for JSON files, {local} for anything else, or {missing: true}.
+ */
+function serve(rel) {
+  const desk = Object.keys(BASES).find((name) => rel === name || rel.startsWith(`${name}/`));
+  if (!desk) return null;
+  const source = fs.existsSync(path.join(SITES, desk)) ? path.join(SITES, desk) : path.join(ROOT, desk);
+  const file = rel.slice(desk.length).replace(/^\//, '') || 'index.html';
+  const local = path.join(source, file);
+  if (!fs.existsSync(local)) return { missing: true };
+  if (file.endsWith('.json')) return { json: JSON.parse(fs.readFileSync(local, 'utf8')), local };
+  return { local };
+}
+
+/**
+ * Boot one built desk page with its site actions registered.
+ *
+ * :param string desk: The desk folder inside sites/.
+ * :return: Promise of the page context, with call(), approveAllow() and state helpers.
+ */
+async function bootSite(desk = 'desk-a') {
+  const page = `${HOST}${BASES[desk]}/index.html`;
+  const fetchLog = [];
+  const dom = createDom({
+    html: fs.readFileSync(path.join(SITES, desk, 'index.html'), 'utf8'),
+    url: page,
+    fetchImpl: async (resolved, init) => {
+      fetchLog.push({ resolved, init });
+      const served = siteFetch(resolved);
+      if (!served || served.missing) return errorResponse(404);
+      if (served.json) {
+        // desk.config.json is JSON, and the page expects its own files by content type.
+        return jsonResponse(served.json);
+      }
+      return errorResponse(404);
+    },
+  });
+  const uninstall = install(dom);
+
+  const app = await import(`../sites/${desk}/vendor/shared-ui/consent-flow.js`);
+  const actions = await import(`../sites/${desk}/site-actions.js`);
+  const assistant = await import(`../sites/${desk}/site.js`);
+  await dom.flush(30);
+
+  const scope = { base: `${HOST}${BASES[desk]}`, network: readJson(path.join('sites', desk, 'agent-manifest.json')).networks[0].name };
+  const registry = new ActionRegistry();
+  await actions.registerActions({ register: registry.register.bind(registry, scope) });
+
+  const ctx = {
+    desk,
+    dom,
+    app,
+    assistant,
+    registry,
+    scope,
+    fetchLog,
+    uninstall,
+    network: readJson(path.join('sites', desk, `${scope.network}.network.json`)),
+    manifest: readJson(path.join('sites', desk, 'agent-manifest.json')),
+
+    /**
+     * The published reference of one action, as the runtime would resolve it.
+     *
+     * :param string name: The action name, without the website_ prefix.
+     * :return: The registry reference.
+     */
+    ref(name) {
+      const entry = this.registry.catalog(this.scope).find((item) => item.name === name);
+      if (!entry) throw new Error(`No published action named ${name}.`);
+      return entry.ref;
+    },
+
+    /**
+     * Look up one published action's definition.
+     *
+     * :param string name: The action name.
+     * :return: The definition, including its effect and input schema.
+     */
+    definition(name) {
+      // The registry keeps one entry per action; catalog() is its published view, which is
+      // where the effect and the input schema live.
+      const entry = this.registry.catalog(this.scope).find((item) => item.name === name);
+      if (!entry) throw new Error(`No published action named ${name}.`);
+      return entry;
+    },
+
+    /**
+     * Run one action through the registry, as a tool call would.
+     *
+     * :param string name: The action name.
+     * :param object args: The arguments the model passed.
+     * :param function confirm: Answers the confirmation prompt, when there is one.
+     * :return: Promise of the single receipt.
+     */
+    async call(name, args = {}, confirm = async () => true) {
+      const plan = this.registry.prepare({ kind: 'action', action: this.ref(name), arguments: args });
+      // The registry returns null when the confirmation prompt is refused: nothing ran, and
+      // there is no receipt to report.
+      const receipts = await this.registry.execute(plan, confirm, `test-${name}`);
+      return receipts ? receipts[0] : null;
+    },
+
+    /**
+     * Answer every consent card the scan queues, one at a time.
+     *
+     * :param string answer: "allow", "skip" or "abort".
+     */
+    async answerCards(answer = 'allow') {
+      for (let guard = 0; guard < 8; guard += 1) {
+        const buttons = this.dom.document.querySelectorAll('#consent-area button');
+        if (!buttons || buttons.length === 0) return;
+        const wanted = answer === 'allow' ? /Allow/ : answer === 'skip' ? /Skip/ : /Abort/;
+        const button = buttons.find((item) => wanted.test(item.textContent));
+        if (!button) return;
+        button.click();
+        await this.dom.flush(12);
+      }
+    },
+  };
+  return ctx;
+}
+
+const page = await bootSite('desk-a');
+
+test.after(() => page.uninstall());
+
+/* ------------------------------------------------------------------ */
+/* the published artifacts agree with each other                       */
+/* ------------------------------------------------------------------ */
+
+test('every desk publishes a network the reference runtime validates', () => {
+  for (const desk of Object.keys(BASES)) {
+    const manifest = readJson(path.join('sites', desk, 'agent-manifest.json'));
+    assert.equal(manifest.networks.length, 1, `${desk} publishes exactly one network`);
+    const entry = manifest.networks[0];
+    const config = readJson(path.join('sites', desk, `${entry.name}.network.json`));
+    const checked = validateNetwork(new AgentNetwork(config, entry.name));
+    assert.deepEqual(checked.errors, [], `${desk}: runtime validation of the published network`);
+    assert.equal(entry.front_man, config.tools[0].name, `${desk}: front_man is the network's front agent`);
+    // The build expands each published action into a toolbox entry, which carries the action
+    // reference rather than a prompt. Only the authored agents are checked for instructions.
+    const authored = config.tools.filter((agent) => !agent.toolbox);
+    assert.ok(authored.length >= 2, `${desk}: a front agent and a checker agent are authored`);
+    for (const agent of authored) {
+      assert.ok(typeof agent.instructions === 'string' && agent.instructions.length > 200, `${desk}/${agent.name}: instructions published`);
+    }
+    const toolbox = config.tools.filter((agent) => agent.toolbox);
+    assert.equal(toolbox.length, manifest.actions.agentTools.length, `${desk}: every published action has a toolbox agent`);
+  }
+});
+
+test('every website_ tool in a network is a registered action named in the manifest', () => {
+  const listed = page.manifest.actions.agentTools;
+  const registered = page.registry.catalog(page.scope).map((entry) => entry.name).sort();
+  assert.deepEqual(registered, [...listed].sort(), 'the manifest lists exactly the actions the module registers');
+
+  for (const agent of page.network.tools) {
+    for (const tool of agent.tools || []) {
+      if (!tool.startsWith('website_')) continue;
+      assert.ok(listed.includes(tool.slice(8)), `${agent.name} lists ${tool}, which the manifest does not publish`);
+    }
+  }
+});
+
+test('partner network URLs, link labels and manifest peers are one list, not three', () => {
+  const config = readJson(path.join('sites', 'desk-a', 'desk.config.json'));
+  const hocon = parseHocon(fs.readFileSync(path.join(SITES, 'desk-a', 'loopclear_desk_a.hocon'), 'utf8'));
+  const labels = hocon.link_labels;
+  const tools = hocon.tools[0].tools.filter((tool) => /^https?:\/\//.test(tool));
+  assert.equal(tools.length, config.allowed_peers.length, 'every allowed peer is offered as a partner tool');
+  for (const url of tools) {
+    assert.ok(labels[url], `${url} has a consent-card label`);
+    assert.ok(!url.endsWith('/'), `${url} ends in the network name, as the spec requires`);
+    const peer = config.allowed_peers.find((entry) => url.startsWith(`${entry.origin}/`));
+    assert.ok(peer, `${url} is on an origin this desk's own allowlist lists`);
+    // The tool name the model sees is the runtime's own derivation of the URL path.
+    const toolName = safeName(new URL(url).pathname.replace(/^\//, ''));
+    assert.ok(hocon.tools[0].instructions.includes(toolName), `instructions say when to call ${toolName}`);
+  }
+  const origins = new Set(page.manifest.allowed_peers);
+  assert.deepEqual([...origins].sort(), [...new Set(config.allowed_peers.map((peer) => peer.origin))].sort(),
+    'the manifest repeats the page allowlist exactly');
+});
+
+test('the build is reproducible and nothing vendored has been edited', () => {
+  const sums = readJson(path.join('agentic', 'runtime-checksums.json'));
+  const folders = new Set(Object.keys(sums.files).map((file) => file.split(path.sep)[0]));
+  assert.deepEqual([...folders].sort(), ['runtime', 'scripts', 'templates'],
+    'the record covers the runtime, the build script and the templates');
+  for (const [file, digest] of Object.entries(sums.files)) {
+    const local = crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'agentic', file))).digest('hex');
+    assert.equal(local, digest, `agentic/${file} differs from the file that was vendored`);
+  }
+});
+
+test('no published file holds a key, and none still holds a template hole', () => {
+  const secrets = [/sk-[A-Za-z0-9]{10,}/, /Bearer\s+[A-Za-z0-9_-]{20,}/, /api[_-]?key"\s*:\s*"[^"$]{12,}/i];
+  const holes = /<[a-z]+(?:_[a-z]+)+>|\bTODO\b/;
+  let seen = 0;
+  for (const desk of Object.keys(BASES)) {
+    const network = readJson(path.join('sites', desk, 'agent-manifest.json')).networks[0].name;
+    for (const file of ['index.html', 'agent-manifest.json', 'links.json', `${network}.network.json`,
+      `${network}.hocon`, 'site-actions.js', 'site.js', 'bridge/bridge-actions.js']) {
+      const text = fs.readFileSync(path.join(SITES, desk, file), 'utf8');
+      seen += 1;
+      for (const pattern of secrets) assert.ok(!pattern.test(text), `${desk}/${file} looks like it holds a credential`);
+      if (file.endsWith('.js')) continue;
+      assert.ok(!holes.test(text), `${desk}/${file} still has an unfilled placeholder`);
+    }
+  }
+  assert.equal(seen, 24, 'eight published files for each of three desks');
+});
+
+test('GitHub Pages is told to publish exactly the three public files cross-origin', () => {
+  const headers = fs.readFileSync(path.join(SITES, '_headers'), 'utf8');
+  for (const desk of Object.keys(BASES)) {
+    const network = readJson(path.join('sites', desk, 'agent-manifest.json')).networks[0].name;
+    for (const file of ['agent-manifest.json', 'links.json', `${network}.network.json`]) {
+      assert.ok(headers.includes(`/${desk}/${file}\n  Access-Control-Allow-Origin: *`), `${desk}/${file} has no CORS rule`);
+    }
+  }
+  // The action bridge is same-origin, and no rule may open the whole tree.
+  assert.ok(!/^\/\*$/m.test(headers), 'a wildcard header rule would publish every file cross-origin');
+});
+
+test("the built page CSP lets the assistant work without loosening the page", () => {
+  const html = fs.readFileSync(path.join(SITES, 'desk-a', 'index.html'), 'utf8');
+  const csp = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+  assert.ok(!/unsafe-(eval|inline)/.test(csp), 'the runtime is loaded as modules, so no eval escape is needed');
+  assert.match(csp, /script-src 'self'/, 'only this site scripts run');
+  assert.match(csp, /worker-src 'self'/, 'the runtime sandbox worker loads from this origin');
+  const frameSrc = /frame-src([^;]*)/.exec(csp)[1];
+  assert.ok(frameSrc.includes(HOST), 'a partner action bridge is loaded in a frame, so its origin is listed');
+  const connect = /connect-src([^;]*)/.exec(csp)[1];
+  for (const origin of ['https://api.otari.ai', 'https://openrouter.ai']) {
+    assert.ok(connect.includes(origin), `${origin} must be reachable for bring-your-own-key`);
+  }
+  assert.equal(connect.split('https://loopclear.github.io').length - 1, 1, 'the peer origin is listed once');
+});
+
+/* ------------------------------------------------------------------ */
+/* an agent turn, executed against the real page                       */
+/* ------------------------------------------------------------------ */
+
+test("get_desk_state is a read that reports what the page actually knows", () => {
+  const definition = page.definition('get_desk_state');
+  assert.equal(definition.effect, 'read', 'reading the page must not be classed as a change');
+  const state = page.app.App.page.getState();
+  assert.equal(state.ok, true);
+  assert.equal(state.desk_id, 'desk-a');
+  assert.equal(state.scan.done, false, 'no scan has run on a fresh page');
+  assert.deepEqual(state.published.haves.map((item) => item.canonical_key).sort(),
+    readJson(path.join('desk-a', 'manifest.json')).haves.map((item) => item.canonical_key).sort(),
+    'the action reports the desk published manifest, not a second copy of it');
+  assert.ok(Number.isInteger(state.version), 'state is versioned for stale-write checks');
+  assert.ok(state.not_supported.some((line) => /payment|escrow/i.test(line)),
+    'the read tells an agent what the site cannot do, so the assistant says it too');
+});
+
+test("an agent's scan goes through the same consent cards as the button", async () => {
+  const before = page.fetchLog.length;
+  const run = page.call('run_ring_scan');
+  await page.dom.flush(10);
+  const cards = page.dom.document.querySelectorAll('#consent-area button');
+  assert.ok(cards.length > 0, 'the scan queued a consent card before contacting any desk');
+  const fetchedEarly = page.fetchLog.slice(before).filter((entry) => entry.resolved.includes('/manifest.json'));
+  assert.equal(fetchedEarly.length, 0, 'no peer is fetched while its card is unanswered');
+  await page.answerCards('allow');
+  const receipt = await run;
+  assert.equal(receipt.status, 'succeeded');
+  assert.equal(receipt.result.ok, true, receipt.result.reason);
+  assert.ok(receipt.result.rings.length >= 1, 'the sample graph has a ring to find');
+  const peers = page.fetchLog.slice(before).filter((entry) => entry.resolved.includes('/manifest.json'));
+  assert.equal(peers.length, 2, 'both allowed peers were fetched, once each, after their cards');
+  assert.match(page.dom.dump('#scan-status'), /Scan complete/, 'the page itself shows the result');
+});
+
+test("explain_ring refuses an invented id and lists the real ones", () => {
+  const state = page.app.App.page.getState();
+  const real = state.scan.rings[0];
+  const madeUp = page.app.App.page.explainRing('ring-0000000000ff');
+  assert.equal(madeUp.ok, false, 'a ring the engine did not find does not exist');
+  assert.ok(madeUp.reason.includes(real.cycle), 'the refusal names the rings that do exist');
+  const found = page.app.App.page.explainRing(real.ring_id);
+  assert.equal(found.ok, true);
+  assert.equal(found.legs.length, real.hop_count, 'one leg per hop, each with an item and a window');
+  for (const leg of found.legs) {
+    assert.ok(leg.from_desk && leg.to_desk && leg.title && leg.meetup_window, `leg is complete: ${JSON.stringify(leg)}`);
+  }
+  assert.ok(Array.isArray(found.tradeoffs) && found.tradeoffs.length > 0, 'the deterministic trade-offs are published too');
+});
+
+test("find_ring_for_item answers from the page without contacting anybody", () => {
+  const before = page.fetchLog.length;
+  const hit = page.app.App.page.findRingForItem('arduino-uno-starter-kit');
+  assert.equal(hit.ok, true, hit.reason);
+  assert.equal(hit.checked_without_contact, true);
+  assert.equal(page.fetchLog.length, before, 'a question settled from loaded data sends no request');
+  const miss = page.app.App.page.findRingForItem('espresso-machine-pro');
+  assert.equal(miss.ok, false, 'an unpublished key is refused, not guessed about');
+  assert.ok(miss.reason.includes('arduino-uno-starter-kit'), 'the refusal lists the keys that exist');
+});
+
+test("set_private_limits refuses a bad value and re-runs the page's own search", () => {
+  const bad = page.app.App.page.setPrivateLimits({ max_distance_km: 5000 });
+  assert.equal(bad.ok, false, 'an out-of-range distance is refused by the desk validator');
+  assert.match(bad.reason, /distance/i);
+  assert.equal(page.app.App.page.getState().private_limits_in_effect, null, 'a refused write stored nothing');
+  const good = page.app.App.page.setPrivateLimits({ max_distance_km: 0.4 });
+  assert.equal(good.ok, true, good.reason);
+  assert.equal(good.applied.private_max_distance_km, 0.4);
+  assert.ok(good.rings_now <= page.app.App.page.getState().scan.rings.length,
+    'a tighter limit cannot create rings');
+  page.app.App.page.setPrivateLimits({ max_distance_km: null });
+});
+
+test("a published ring id fits the argument schema, so an agent can actually use it", () => {
+  const longest = Math.max(...page.app.App.page.getState().scan.rings.map((ring) => ring.ring_id.length));
+  for (const name of ['explain_ring', 'commit_ring']) {
+    const schema = page.definition(name).inputSchema.properties.ringId;
+    assert.ok(schema.maxLength >= longest, `${name} maxLength ${schema.maxLength} rejects a real ${longest}-character ring id`);
+  }
+  const keys = page.app.App.page.getState().published.haves.map((item) => item.canonical_key.length);
+  assert.ok(page.definition('find_ring_for_item').inputSchema.properties.canonicalKey.maxLength >= Math.max(...keys));
+});
+
+test("commit_ring is irreversible, needs a yes, and writes only when confirmed", async () => {
+  const definition = page.definition('commit_ring');
+  assert.equal(definition.effect, 'irreversible', 'a commitment cannot be undone from the assistant');
+  const state = page.app.App.page.getState();
+  const ring = state.scan.rings.find((item) => !item.already_recorded) || state.scan.rings[0];
+  assert.ok(ring, 'the scan left a ring to record');
+  const asked = page.app.App.page.getState().commitments.real.length;
+
+  const declined = await page.call('commit_ring', { ringId: ring.ring_id, expectedVersion: state.version }, async () => false);
+  assert.equal(declined, null, 'a refused confirmation runs nothing at all: the runtime decides, not the model');
+  assert.equal(page.app.App.page.getState().commitments.real.length, asked, 'a declined confirmation wrote nothing');
+
+  const stale = await page.call('commit_ring', { ringId: ring.ring_id, expectedVersion: state.version - 1 });
+  assert.equal(stale.result.ok, false, 'a stale version is refused before anything is stored');
+  assert.match(stale.result.reason, /changed since you read it/);
+
+  const ok = await page.call('commit_ring', { ringId: ring.ring_id, expectedVersion: state.version });
+  assert.equal(ok.status, 'succeeded');
+  assert.equal(ok.result.ok, true, ok.result.reason);
+  assert.match(ok.result.slip_ref, /^LC-[0-9A-F]{4}-[0-9A-F]{4}$/i, 'the slip is the same hash reference the button prints');
+  const after = page.app.App.page.getState();
+  assert.equal(after.commitments.real.length, asked + 1);
+  assert.notEqual(after.version, state.version, 'recording bumped the page version');
+
+  const again = await page.call('commit_ring', { ringId: ring.ring_id, expectedVersion: after.version });
+  assert.equal(again.result.ok, false, 'the same ring is not recorded twice');
+});
+
+test("the confirmation the visitor sees is this page's own dialog, with the ring in it", () => {
+  // Tests share this one page, as tabs do not, and a commitment recorded by an earlier test would
+  // legitimately make the dialog refuse. Start from the state a fresh visitor would see.
+  page.app.App.page.clearLocalData();
+  const state = page.app.App.page.getState();
+  const ring = state.scan.rings[0];
+  const mount = page.assistant.AssistantMount;
+  const content = mount.dialogContent({ action: 'commit_ring', origin: new URL(page.scope.base).origin, effect: 'irreversible', arguments: { ringId: ring.ring_id, expectedVersion: state.version } });
+  assert.equal(content.refusal, undefined, 'a valid ring gets a dialog rather than a silent refusal');
+  assert.match(content.title, /browser/i, 'the heading says where this is written');
+  assert.match(content.sentence, /not told|only in this browser|browser only/i, 'the sentence says nobody else is told');
+  assert.ok(content.details['Desks in the ring'], 'the dialog shows the real cycle, not just the id');
+  assert.ok(String(content.details['Legs']).includes('gives'), 'the dialog shows each directed leg');
+  assert.notEqual(content.confirm, content.decline, 'the two buttons say different things');
+  const bogus = mount.dialogContent({ action: 'commit_ring', origin: new URL(page.scope.base).origin, effect: 'irreversible', arguments: { ringId: 'no-such-ring', expectedVersion: state.version } });
+  assert.match(bogus.refusal, /Nothing was written/, 'a ring that does not exist is refused before any dialog');
+  const stale = mount.dialogContent({ action: 'commit_ring', origin: new URL(page.scope.base).origin, effect: 'irreversible', arguments: { ringId: ring.ring_id, expectedVersion: 0 } });
+  assert.match(stale.refusal, /page changed/, 'a stale version is refused before any dialog');
+});
+
+test("the assistant's own words name the two irreversible actions and never promise secrecy", () => {
+  const mount = page.assistant.AssistantMount;
+  const irreversible = page.registry.catalog(page.scope).filter((entry) => entry.effect === 'irreversible').map((entry) => entry.name).sort();
+  assert.deepEqual(Object.keys(mount.DIALOGS).sort(), irreversible, 'every irreversible action has dialog words, and no others do');
+  for (const [name, words] of Object.entries(mount.DIALOGS)) {
+    for (const key of ['title', 'sentence', 'confirm', 'decline']) {
+      assert.ok(words[key] && !words[key].includes('TODO'), `${name}.${key} is filled in`);
+    }
+  }
+  assert.ok(!mount.GREETING.includes('nothing is sent') && !mount.GREETING.includes('never leaves'),
+    'the greeting must not claim no data leaves the page, because a model call does leave it');
+  const section = page.dom.document.querySelectorAll('#assistant');
+  assert.equal(section.length, 1, 'exactly one assistant section is mounted');
+  assert.match(page.dom.dump('#assistant'), /Your prompts go to the model provider/, 'the page states where prompts go');
+});
+
+test("clear_local_data is irreversible and leaves the published desk alone", async () => {
+  const definition = page.definition('clear_local_data');
+  assert.equal(definition.effect, 'irreversible', 'deleting a visitor records is not a reversible write');
+  const receipt = await page.call('clear_local_data');
+  assert.equal(receipt.status, 'succeeded');
+  assert.equal(receipt.result.ok, true);
+  const state = page.app.App.page.getState();
+  assert.equal(state.commitments.real.length, 0, 'the slip is gone');
+  assert.equal(state.desk_id, 'desk-a');
+  assert.ok(state.published.haves.length > 0, 'a local erase cannot remove published facts');
+});
+
+/* ------------------------------------------------------------------ */
+/* being called by another desk's assistant                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Boot this desk's action bridge, which a partner loads in a hidden frame.
+ *
+ * The frame has no desk page: no consent area, no rings, no visitor limits, no localStorage
+ * contents that belong to whoever is reading the site. So this is the closest thing to a
+ * stranger's agent calling us that runs in Node, and it is where a leaked private field would
+ * show up as a difference in the answer.
+ *
+ * :param string[] silent: desk ids whose manifest will not answer.
+ * :return: Promise of the bridge context with a call() helper.
+ */
+async function bootBridge(silent = []) {
+  const fetchLog = [];
+  const dom = createDom({
+    html: '<!doctype html><html lang="en"><head><title>action bridge</title></head><body></body></html>',
+    url: `${HOST}${BASES['desk-a']}/bridge/action-bridge.html`,
+    fetchImpl: async (resolved, init) => {
+      fetchLog.push({ resolved, init });
+      const peer = ['desk-a', 'desk-b', 'desk-c'].find((name) => resolved.includes(`${BASES[name]}/manifest.json`)
+        || resolved.includes(`${BASES[name]}/desk.config.json`));
+      if (peer && silent.includes(peer)) return errorResponse(503);
+      const served = siteFetch(resolved);
+      if (!served || served.missing) return errorResponse(404);
+      if (served.json) return jsonResponse(served.json);
+      return errorResponse(404);
+    },
+  });
+  const uninstall = install(dom);
+  const bridge = await import(`../sites/desk-a/bridge/bridge-actions.js?frame=${fetchLog.length}${silent.join('')}`);
+  const registry = new ActionRegistry();
+  await bridge.registerActions({ register: registry.register.bind(registry, { base: `${HOST}/desk-a`, network: 'loopclear_desk_a' }) });
+  return {
+    dom,
+    registry,
+    fetchLog,
+    uninstall,
+    async call(name, args = {}) {
+      const entry = registry.catalog({ base: `${HOST}/desk-a`, network: 'loopclear_desk_a' }).find((item) => item.name === name);
+      const plan = registry.prepare({ kind: 'action', action: entry.ref, arguments: args });
+      const receipts = await registry.execute(plan, async () => true, 'bridge-test');
+      return receipts ? { entry, receipt: receipts[0] } : null;
+    },
+  };
+}
+
+test("the bridge shares reads only, and never imports the page's own module", () => {
+  const text = fs.readFileSync(path.join(SITES, 'desk-a', 'bridge', 'bridge-actions.js'), 'utf8');
+  assert.ok(!/^\s*import[^\n]*consent-flow/m.test(text),
+    'a frame that imported the page script would boot a desk page nobody is looking at');
+  assert.match(text, /vendor\/engine\/peer-fetch/, 'the bridge uses the same hardened peer fetch as the page');
+});
+
+test("a partner's call gets published facts and nothing that belongs to a visitor", async () => {
+  const frame = await bootBridge();
+  try {
+    const shared = await frame.call('get_desk_state');
+    assert.equal(shared.receipt.status, 'succeeded');
+    const state = shared.receipt.result;
+    assert.equal(state.ok, true);
+    assert.equal(state.desk_id, 'desk-a');
+    assert.ok(state.haves.length > 0 && state.pickup_windows.length > 0, 'published facts do come back');
+    assert.equal(state.commitments, undefined, 'a commitment slip is one visitor local note');
+    assert.equal(state.private_limits_in_effect, undefined, 'private deal limits are not published');
+    assert.match(String(state.page_url), /\/desk-a\/index\.html$/,
+      'a partner is pointed at this desk page, which is what its own rules tell it to link');
+    assert.ok(Array.isArray(state.not_shared) && state.not_shared.some((line) => /limits/i.test(line)),
+      'the answer states what it withheld, so the partner agent can say so');
+    const effects = frame.registry.catalog({ base: `${HOST}/desk-a`, network: 'loopclear_desk_a' })
+      .map((entry) => entry.effect);
+    assert.deepEqual([...new Set(effects)], ['read'], 'no write and nothing irreversible is shared with a partner');
+  } finally {
+    frame.uninstall();
+  }
+});
+
+test("a partner can ask for rings, and this desk computes them with its own engine", async () => {
+  const frame = await bootBridge();
+  try {
+    // The sample graph is a three-way cycle: desk-a gives the textbook to desk-b, desk-b the
+    // calculator to desk-c, and desk-c the arduino kit back to desk-a. So only the kit arrives here.
+    const answer = await frame.call('find_rings_for_item', { canonicalKey: 'arduino-uno-starter-kit' });
+    assert.equal(answer.receipt.status, 'succeeded');
+    const result = answer.receipt.result;
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.computed_here, true);
+    assert.match(result.rules_applied, /published rules only/, 'the answer says which rules were used');
+    const delivered = result.rings.filter((ring) => ring.legs.some((leg) => leg.canonical_key === 'arduino-uno-starter-kit'));
+    assert.ok(delivered.length >= 1, 'the sample graph has a ring that brings a calculator to this desk');
+    // The engine ran, so every published peer was read from this origin, once each.
+    const peers = frame.fetchLog
+      .map((entry) => entry.resolved)
+      .filter((url) => /\/desk-[bc]\/manifest\.json$/.test(url))
+      .sort();
+    assert.deepEqual(peers, [`${HOST}/desk-b/manifest.json`, `${HOST}/desk-c/manifest.json`],
+      'each allowed peer was read once, from its own published origin');
+    const wrong = await frame.call('find_rings_for_item', { canonicalKey: 'sci-calc-fx991' });
+    assert.equal(wrong.receipt.result.ok, true, 'the calculator does reach a desk, just not this one');
+    assert.equal(wrong.receipt.result.rings.length, 0, 'and the answer to this desk is honestly empty');
+    const none = await frame.call('find_rings_for_item', { canonicalKey: 'projector-hdmi-adapter' });
+    assert.equal(none.receipt.result.ok, true, 'an item nobody publishes is an answer, not an error');
+    assert.equal(none.receipt.result.rings.length, 0);
+    assert.match(none.receipt.result.note, /answer, not a failure/, 'an empty search is stated as an answer');
+    assert.equal(none.receipt.result.other_rings_found, 1, 'it still reports the ring that does exist');
+  } finally {
+    frame.uninstall();
+  }
+});
+
+test("a partner gets a refusal, not a confident half answer, when a desk does not answer", async () => {
+  const frame = await bootBridge(['desk-c']);
+  try {
+    const answer = await frame.call('find_rings_for_item', { canonicalKey: 'arduino-uno-starter-kit' });
+    const result = answer.receipt.result;
+    assert.equal(result.ok, false, 'a ring computed from part of the graph would look complete and be wrong');
+    assert.match(result.reason, /desk-c did not answer/);
+    assert.ok(result.desks_that_did_not_answer.length === 1);
+  } finally {
+    frame.uninstall();
+  }
+});
+
+test("sites/ on disk is what the build produces, so the published folder cannot drift", () => {
+  const watched = [];
+  for (const desk of Object.keys(BASES)) {
+    for (const file of ['index.html', 'agent-manifest.json', 'links.json', 'site-actions.js', 'site.js', 'assistant.css',
+      'bridge/bridge-actions.js', `${readJson(path.join('sites', desk, 'agent-manifest.json')).networks[0].name}.network.json`]) {
+      watched.push([desk, file]);
+    }
+  }
+  const before = watched.map(([desk, file]) => crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(SITES, desk, file))).digest('hex'));
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-agentic.mjs')], { encoding: 'utf8' });
+  const after = watched.map(([desk, file]) => crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(SITES, desk, file))).digest('hex'));
+  assert.deepEqual(after, before, 'run node scripts/build-agentic.mjs and commit the result');
+});
+
+test("every module, stylesheet and script the built page loads exists in the published folder", () => {
+  // A deployed page fails silently when one import 404s: the assistant section just never
+  // appears. This resolves every reference the page and its modules make, without a browser.
+  for (const desk of Object.keys(BASES)) {
+    const root = path.join(SITES, desk);
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    const refs = new Set();
+    for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) refs.add(m[1]);
+    const queue = [...refs];
+    const seen = new Set();
+    while (queue.length > 0) {
+      const ref = queue.shift();
+      if (/^(https?:|data:|#|mailto:)/.test(ref) || ref.startsWith('//')) continue;
+      const local = path.resolve(root, ref.split('?')[0]);
+      if (!fs.existsSync(local)) {
+        assert.fail(`${desk}: index.html references ${ref}, which is not in the published folder`);
+      }
+      assert.ok(local.startsWith(root), `${desk}: ${ref} escapes the published folder`);
+      if (!/\.(js|mjs)$/.test(local) || seen.has(local)) continue;
+      seen.add(local);
+      const text = fs.readFileSync(local, 'utf8');
+      for (const m of text.matchAll(/(?:^|[^A-Za-z])(?:import|export)[^'"]*['"](\.[^'"]+)['"]/gm)) {
+        queue.push(path.relative(root, path.resolve(path.dirname(local), m[1])));
+      }
+      for (const m of text.matchAll(/new URL\(\s*['"](\.[^'"]+)['"]/g)) {
+        queue.push(path.relative(root, path.resolve(path.dirname(local), m[1])));
+      }
+    }
+    // The published network and manifest point at files too: the runtime loads these by name.
+    const manifest = readJson(path.join('sites', desk, 'agent-manifest.json'));
+    const hocon = parseHocon(fs.readFileSync(path.join(root, `${manifest.networks[0].name}.hocon`), 'utf8'));
+    for (const rel of [manifest.networks[0].hocon, manifest.actions.module, manifest.actions.bridge, './links.json']) {
+      assert.ok(fs.existsSync(path.resolve(root, rel.split('?')[0])), `${desk}: ${rel} is published but missing`);
+    }
+    for (const url of Object.keys(hocon.link_labels)) {
+      const target = new URL(url);
+      assert.ok(target.pathname.includes(`/${desk}/`) || Object.keys(BASES).some((name) => target.pathname.startsWith(BASES[name])),
+        `${desk}: partner URL ${url} does not look like a desk folder`);
+    }
+  }
+});

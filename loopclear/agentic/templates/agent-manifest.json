@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0",
+  "protocol": "nsdeploy",
+  "site": {
+    "name": "LoopClear · <desk_label>",
+    "description": "A campus desk page that finds circular item swaps between desks, with an agent network its visitors and other desks can run.",
+    "brand": "LoopClear",
+    "deployed_at": "<site_base>"
+  },
+  "brand": "LoopClear <desk_label> Assistant",
+  "theme": {
+    "primary": "<theme_primary>",
+    "accent": "<theme_accent>"
+  },
+  "networks": [
+    {
+      "name": "<network_name>",
+      "front_man": "<router_agent>",
+      "hocon": "./<network_name>.network.json",
+      "description": "Find circular item swaps on the <desk_label> page, verify one against the published rules, and record a local commitment slip.",
+      "tags": [
+        "agentified-website",
+        "campus-item-swap"
+      ],
+      "sample_queries": [
+        "What does this desk have, what is it looking for, and when can items be handed over?",
+        "Find a swap ring that gets me the item I want. Which legs are involved and what could go wrong?",
+        "Can a ring even deliver the arduino-uno-starter-kit here, without you contacting anybody?",
+        "Keep my searches within 3 kilometres and never show me a desk I have blocked.",
+        "Write down the commitment slip for the best ring, and tell me honestly what that does."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "note": "The visitor chooses a provider and pastes their own key in the page's AI model settings. The key stays in this browser's localStorage for this origin and is never written into a published file, a URL, a prompt or a peer request. Pick another provider in the panel and the calls go there instead."
+  },
+  "allowed_peers": [
+    "<peer_origins>"
+  ],
+  "peer_policy": {
+    "mode": "allowlist",
+    "allow_origins": [
+      "<peer_origins>"
+    ],
+    "deny_origins": [],
+    "note": "This desk contacts only the desks its own host lists in desk.config.json, and only after the visitor approves each origin on a card. Each of those desks publishes its own network, so its assistant can be asked from here."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "<network_name>",
+    "front_man": "<router_agent>",
+    "available": false,
+    "reason": "This desk is published as ordinary static files, with no application host to run an MCP facade. The agent network itself is published and can be run by any browser."
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "<network_name>",
+        "front_man": "<router_agent>",
+        "aliases": [
+          "<network_name>",
+          "<router_agent>",
+          "loopclear_<desk_host>"
+        ],
+        "url": "<network_name>"
+      }
+    ],
+    "imports": [
+      "<link_imports>"
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false,
+    "note": "GitHub Pages serves these files with the CORS header from _headers, so another desk's browser can fetch this manifest, this network and this links.json. No server runs this network: it is data, and each caller's browser runs it."
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_desk_state",
+      "run_ring_scan",
+      "find_ring_for_item",
+      "explain_ring",
+      "set_private_limits",
+      "commit_ring",
+      "clear_local_data"
+    ]
+  }
+}

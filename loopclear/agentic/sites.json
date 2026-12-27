@@ -1,0 +1,33 @@
+{
+  "_comment": "The agent layer for the three LoopClear desk pages, published as one GitHub Pages site. 'base' is where each desk page will be reachable, with no trailing slash: https://<host>/<path>. A network URL is its base plus the network name, because the last path component of a network URL is the network name and the rest is its site base (MVP spec 3.2). Which desks may be asked comes from each desk's own desk.config.json, never from this file, so the agent layer and the page cannot disagree about the allowlist.",
+  "default_model": "alibaba/qwen3.8-flash",
+  "theme_primary": "#0b4f4a",
+  "theme_accent": "#0f766e",
+  "byok_origins": [
+    "https://api.otari.ai",
+    "https://openrouter.ai",
+    "https://api.anthropic.com",
+    "https://api.groq.com",
+    "https://api.generativeai.google.com"
+  ],
+  "sites": {
+    "desk-a": {
+      "network": "loopclear_desk_a",
+      "label": "North Hall Desk",
+      "host": "Desk A",
+      "base": "https://loopclear.github.io/desk-a"
+    },
+    "desk-b": {
+      "network": "loopclear_desk_b",
+      "label": "Engineering Co-op Desk",
+      "host": "Desk B",
+      "base": "https://loopclear.github.io/desk-b"
+    },
+    "desk-c": {
+      "network": "loopclear_desk_c",
+      "label": "Maker & Study Desk",
+      "host": "Desk C",
+      "base": "https://loopclear.github.io/desk-c"
+    }
+  }
+}

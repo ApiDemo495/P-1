@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "protocol": "nsdeploy",
+  "site": {
+    "name": "LoopClear · Maker & Study Desk",
+    "description": "A campus desk page that finds circular item swaps between desks. It publishes an agent network its own visitors run in their browser, and that other desks' networks can ask.",
+    "brand": "LoopClear",
+    "url": "https://loopclear.github.io/desk-c"
+  },
+  "brand": "LoopClear Maker & Study Desk Assistant",
+  "theme": {
+    "primary": "#0b4f4a",
+    "accent": "#0f766e"
+  },
+  "networks": [
+    {
+      "name": "loopclear_desk_c",
+      "front_man": "loopclear_desk_c_router",
+      "hocon": "./loopclear_desk_c.network.json",
+      "description": "Read this desk, find and verify circular item swaps with the desks it is allowed to ask, and record a local commitment slip.",
+      "tags": [
+        "agentified-website",
+        "campus-item-swap"
+      ],
+      "sample_queries": [
+        "What does this desk have, what is it looking for, and when can items be handed over?",
+            "Find a swap ring that gets me the item I want. Which desks are involved, and what could still go wrong?",
+            "Could a ring actually deliver the arduino-uno-starter-kit here? Answer without contacting anybody if you can.",
+            "Why was a leg between two desks refused?",
+            "Keep my results within 3 kilometres and never show me the desk I blocked.",
+            "Record the commitment slip for the best ring, and tell me honestly what that does."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "note": "The visitor picks a provider and pastes their own key in the page's AI model settings. The key stays in this browser's localStorage for this origin, is never written into a published file, a URL, a prompt, a trace or a request to another desk, and is deleted with one button. The deterministic search works with no key at all."
+  },
+  "allowed_peers": [
+    "https://loopclear.github.io"
+  ],
+  "peer_policy": {
+    "mode": "allowlist",
+    "allow_origins": [
+      "https://loopclear.github.io"
+    ],
+    "deny_origins": [],
+    "note": "This network contacts only the desks this desk's own host lists in desk.config.json, and only after the visitor approves each one on a card. That allowlist is the same list the page's Scan button obeys, because both read the same file."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "loopclear_desk_c",
+    "front_man": "loopclear_desk_c_router",
+    "available": false,
+    "reason": "This desk is published as ordinary static files, with no application host to run an MCP facade. The agent network itself is published, and any browser can run it."
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "loopclear_desk_c",
+        "front_man": "loopclear_desk_c_router",
+        "aliases": [
+          "loopclear_desk_c",
+          "loopclear_desk c"
+        ],
+        "url": "loopclear_desk_c"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false,
+    "note": "GitHub Pages serves the three public files with the CORS header in _headers, so another desk's browser can read this manifest, this network file and links.json. No server runs this network: it is data, and each caller's browser runs it on that caller's router, model and limits."
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_desk_state",
+      "run_ring_scan",
+      "find_ring_for_item",
+      "explain_ring",
+      "set_private_limits",
+      "commit_ring",
+      "clear_local_data"
+    ]
+  }
+}

@@ -14,10 +14,11 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 83 tests)
-npm test                                   # all three suites (83 tests)
+# 1. Run the automated suite (Node >= 20, zero dependencies, 136 tests)
+npm test                                   # engine, edge cases, runtime UI, agent layer
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
+npm run test:agent                         # published agent networks, executed
 
 # 2. Make every desk self-contained and regenerate each CSP from its config
 node scripts/sync-vendor.mjs               # or: npm run sync
@@ -29,6 +30,11 @@ node scripts/dev-server.mjs                # or: npm run dev
 #   http://127.0.0.1:4103  ->  desk-c/   (Maker & Study Desk)
 
 # 4. Open http://127.0.0.1:4101/ and click "Scan Allowed Swap Desks"
+
+# 5. Build and serve the agent layer (each desk as an agent site)
+npm run build:agentic                      # regenerate sites/ + run the network checks
+npm run serve:sites -- --port 8080         # serve sites/ with the Pages headers
+#   http://localhost:8080/desk-a/  ->  the same page with an agent assistant mounted
 ```
 
 `npm run check` runs sync + tests. `npm run sync:dev` writes the local-harness CSP into
@@ -107,15 +113,28 @@ loopclear/
 │                             manifest.example.json, PRIVACY_CHECKLIST.md, vendor/)
 ├── scripts/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
-│   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
+│   ├── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
+│   ├── build-agentic.mjs     publishes each desk's agent site into sites/ (templates + HOCON)
+│   ├── serve-agentic.mjs     serves sites/ with the same headers GitHub Pages will send
+│   └── runtime-checksums.mjs records the hash of every vendored upstream file
 ├── tests/
 │   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (59)
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (34)
+│   ├── agent-layer.test.mjs         the published agent networks, executed (23)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
+├── agentic/                         the agent layer: vendored runtime, our templates and site
+│                                    actions, sites.json (network name + published base URL)
+├── sites/                           BUILT agent sites — desk-a|b|c each with its manifest,
+│                                    HOCON network, links.json, assistant mount and action bridge
 └── README.md
 ```
+
+The `sites/` tree is generated from the desk folders; the desk folders remain the source of truth
+for the visitor's page. `npm run build:agentic` regenerates it and refuses to finish if anything is
+left unfilled. See [AGENTIC.md](AGENTIC.md) for what each published file is for and what has not been
+verified.
 
 Every node carries its own `vendor/` copy, so pushing **just** `desk-a/` to a repository
 gives a working GitHub Pages site with no path surprises.
@@ -301,7 +320,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (113 tests, `npm test`)
+### Executed automatically (136 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
@@ -325,6 +344,12 @@ does not define — so those guarantees are enforced while the code runs, not ju
 grep-checked. A self-check test proves the guards and the `[style]` selector are
 live, so the zero counts are not vacuous.
 
+The agent layer adds its own suite (`npm run test:agent`): it loads the built `agent-manifest.json`,
+HOCON network and `links.json`, runs every published action through the reference runtime's registry,
+boots each desk page with the assistant mounted to answer them, drives the consent cards and the
+confirmation dialogs, and boots the partner-facing bridge frame in a second harness to check what a
+caller is and is not given.
+
 ### Not verified by automation — check manually
 
 1. **Real browser rendering.** `npm run dev`, open `http://127.0.0.1:4101/`, and look
@@ -341,7 +366,11 @@ live, so the zero counts are not vacuous.
    scan across genuinely different origins.
 6. **CSP enforcement.** DevTools console: attempt `fetch('https://example.com')` from the
    page and confirm the browser blocks it (the stub cannot emulate enforcement).
-7. **Non-secure-context serving.** Open the node over `http://<LAN-IP>:4101/` and confirm the
+7. **The organizers' page check.** `node conformance/check_site.mjs <url>` needs a Chrome/Chromium
+   binary, which the sandbox here does not have. The file and structure checks pass (`--files-only`:
+   21 PASS, 0 FAIL per desk); `page.runs`, `page.model`, `page.grounded`, `page.asks` and `page.key`
+   have never been executed. This is the one command to run before submitting. See AGENTIC.md.
+8. **Non-secure-context serving.** Open the node over `http://<LAN-IP>:4101/` and confirm the
    commitment form shows the secure-context notice with everything disabled, rather than
    failing silently. (The disabled path is executed in tests; only the real browser rendering
    of it is manual.)
