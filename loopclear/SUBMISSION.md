@@ -70,7 +70,7 @@ three that cost real time in this conversion — none of them is about the model
 - [ ] `node conformance/check_site.mjs <live desk URL>` run with a real browser: FAIL=0, and the page
       results (`page.runs`, `page.model`, `page.grounded`, `page.asks`, `page.key`) recorded. This has
       **not** been run anywhere yet — no browser was available in the development sandbox.
-- [ ] `npm test` → 139 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm test` → 140 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
 - [ ] `_headers` verified on the live host (`curl -I`), and one deliberate cross-origin read from a
       non-partner origin confirmed blocked.

@@ -48,7 +48,13 @@ export class AssistantMount {
    */
   static async start() {
     const status = document.querySelector("#assistant-status");
-    const siteBase = new URL("./", import.meta.url).href;
+    // The published folder holds the manifest, the actions module and the bridge, and the runtime
+    // insists their URLs belong to the manifest's origin. In a browser that folder is exactly where this
+    // module was served from, so the page's own address is the same answer - and it is the only right
+    // one when something other than a browser fetches these files (a test harness imports them from
+    // disk, where import.meta.url is a file: path and the runtime correctly refuses off-origin assets).
+    const here = typeof location !== "undefined" && location && location.href ? location.href : import.meta.url;
+    const siteBase = new URL("./", here).href;
     try {
       // Load the runtime here, so a missing or broken runtime is reported too.
       const { boot } = await import("./runtime/index.js");

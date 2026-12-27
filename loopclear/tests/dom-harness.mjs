@@ -35,6 +35,72 @@ function decodeEntities(text) {
     .replace(/&amp;/g, '&');
 }
 
+/* ------------------------------------------------------------------ */
+/* banned-write policy                                                 */
+/*                                                                     */
+/* The project bans innerHTML, style writes and insertAdjacentHTML, and  */
+/* by default this harness throws on them so that ban is enforced while  */
+/* our code runs. The vendored agent runtime is different: it is         */
+/* upstream code, checked by checksum rather than by our style rules, and*/
+/* it is only reachable by booting the assistant, which is exactly the    */
+/* thing worth executing. So a test may open a narrow exemption - but the */
+/* exemption is granted per call site, from the stack, and only for files */
+/* inside a listed folder. Our own modules cannot borrow it, and every    */
+/* exempted write is recorded so a test can assert the exemption was used */
+/* rather than silently unused.                                          */
+/* ------------------------------------------------------------------ */
+
+const POLICY = { exemptFolders: [], writes: [] };
+
+function callerFrame() {
+  const lines = String(new Error().stack || '').split('\n').slice(2);
+  for (const line of lines) {
+    const match = /\(?((?:file|node):[^)\s]+)/.exec(line);
+    if (!match) continue;
+    const file = match[1];
+    if (file.startsWith('node:') || file.includes('/tests/dom-harness.mjs')) continue;
+    return file;
+  }
+  return '';
+}
+
+function allowBannedWrite(kind, node) {
+  if (POLICY.exemptFolders.length === 0) return false;
+  const frame = callerFrame();
+  if (!frame || !POLICY.exemptFolders.some((folder) => frame.includes(folder))) return false;
+  POLICY.writes.push({ kind, frame, tag: node && node.localName ? node.localName : '' });
+  return true;
+}
+
+/** Set (or clear) which folders may use the banned sinks. Returns the prior policy. */
+export function setBannedWritePolicy(folders) {
+  const previous = [...POLICY.exemptFolders];
+  POLICY.exemptFolders = Array.isArray(folders) ? [...folders] : [];
+  return previous;
+}
+
+/** Every write that used an exemption, in order. */
+export function bannedWrites() {
+  return [...POLICY.writes];
+}
+
+/** Forget recorded exempt writes (call when installing a harness). */
+export function resetBannedWrites() {
+  POLICY.writes = [];
+}
+
+/**
+ * Parse a markup fragment into detached element nodes.
+ *
+ * :param object document: The document that owns the created nodes.
+ * :param string markup: The fragment, as an exempted runtime write supplied it.
+ * :return: Array of the parsed child nodes.
+ */
+function parseFragment(document, markup) {
+  const holder = parseHtml(document, `<div>${String(markup)}</div>`).querySelector('div');
+  return holder ? [...holder.childNodes] : [];
+}
+
 class LCEvent {
   constructor(type, init = {}) {
     this.type = type;
@@ -97,6 +163,24 @@ class LCNode {
     if (index < 0) throw new Error('insertBefore: reference node is not a child');
     this.childNodes.splice(index, 0, child);
     return child;
+  }
+  /** Accept a string where a browser accepts a text node. */
+  _node(value) {
+    return typeof value === 'string' || typeof value === 'number'
+      ? new LCTextNode(this.ownerDocument, String(value))
+      : value;
+  }
+  append(...nodes) { for (const node of nodes) this.appendChild(this._node(node)); }
+  prepend(...nodes) {
+    for (const node of nodes) {
+      const child = this._node(node);
+      if (this.firstChild) this.insertBefore(child, this.firstChild); else this.appendChild(child);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const child of [...this.childNodes]) this.removeChild(child);
+    this._innerHTML = '';
+    this.append(...nodes);
   }
   removeChild(child) {
     const index = this.childNodes.indexOf(child);
@@ -168,7 +252,9 @@ class LCElement extends LCNode {
   }
   setAttribute(name, value) {
     const key = String(name).toLowerCase();
-    if (key === 'style') throw new Error('Harness violation: style attribute set on <' + this.localName + '>');
+    if (key === 'style' && !allowBannedWrite('style-attribute', this)) {
+      throw new Error('Harness violation: style attribute set on <' + this.localName + '>');
+    }
     this._setRaw(key, value);
     if (key === 'checked') this._checked = value !== 'false';
     if (key === 'disabled') this._disabled = value !== 'false';
@@ -211,14 +297,98 @@ class LCElement extends LCNode {
   get src() { return this.getAttribute('src') || ''; }
   set src(v) { this.setAttribute('src', v); }
 
+  /**
+   * element.dataset, reflected to data-* attributes the way browsers do it.
+   *
+   * The desk pages set data-* through setAttribute and never read it back, so this was not needed
+   * until the agent runtime started marking its own panels (nsLayout, turnActive, statusType) - and
+   * those marks are what its CSS and its event handlers key off, so a mount without them is not a
+   * mount.
+   */
+  get dataset() {
+    if (!this._dataset) {
+      const element = this;
+      const toAttr = (key) => 'data-' + String(key).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+      this._dataset = new Proxy({}, {
+        get(_target, key) {
+          if (typeof key !== 'string') return undefined;
+          const value = element.getAttribute(toAttr(key));
+          return value === null ? undefined : value;
+        },
+        set(_target, key, value) { element.setAttribute(toAttr(key), String(value)); return true; },
+        has(_target, key) { return element.hasAttribute(toAttr(key)); },
+        deleteProperty(_target, key) { element.removeAttribute(toAttr(key)); return true; },
+        ownKeys() {
+          return [...element.attributes.keys()]
+            .filter((name) => name.startsWith('data-'))
+            .map((name) => name.slice(5).replace(/-(\w)/g, (_m, c) => c.toUpperCase()));
+        },
+        getOwnPropertyDescriptor() { return { enumerable: true, configurable: true }; },
+      });
+    }
+    return this._dataset;
+  }
+
   /* ---- style is banned by the project rules; make that loud ---- */
-  get style() { throw new Error('Harness violation: .style used on <' + this.localName + '> (use CSS classes)'); }
+  get style() {
+    if (!allowBannedWrite('.style', this)) {
+      throw new Error('Harness violation: .style used on <' + this.localName + '> (use CSS classes)');
+    }
+    // Only a runtime file gets here; give it an object with the properties browsers carry, so an
+    // upstream style write behaves as it would in a browser instead of throwing at a getter.
+    if (!this._style) {
+      const element = this;
+      this._style = {
+        cssText: '',
+        setProperty(name, value) { this.cssText += `${name}: ${value};`; element.dispatchEvent(new LCEvent('stylechange')); },
+        removeProperty() { this.cssText = ''; },
+        getPropertyValue(name) { const m = new RegExp(name + ':\\s*([^;]+)').exec(this.cssText); return m ? m[1].trim() : ''; },
+      };
+    }
+    return this._style;
+  }
 
   /* ---- XSS sinks are banned; make those loud too ---- */
-  set innerHTML(_v) { throw new Error('Harness violation: innerHTML assignment'); }
-  get innerHTML() { throw new Error('Harness violation: innerHTML read'); }
-  set outerHTML(_v) { throw new Error('Harness violation: outerHTML assignment'); }
-  insertAdjacentHTML() { throw new Error('Harness violation: insertAdjacentHTML'); }
+  set innerHTML(v) {
+    if (!allowBannedWrite('innerHTML', this)) throw new Error('Harness violation: innerHTML assignment');
+    // Parsed into real nodes, and only for an exempted runtime write. The agent runtime builds its
+    // whole interface from a template string and then reaches back for #ns-input and friends, so
+    // storing the text without building elements would leave every later querySelector null and the
+    // mount could never be run. Our own modules still cannot get here at all.
+    const markup = String(v);
+    this._innerHTML = markup;
+    for (const child of [...this.childNodes]) { child.parentNode = null; }
+    this.childNodes = [];
+    for (const child of parseFragment(this.ownerDocument, markup)) this.appendChild(child);
+  }
+  get innerHTML() {
+    if (!allowBannedWrite('innerHTML-read', this)) throw new Error('Harness violation: innerHTML read');
+    return this._innerHTML || '';
+  }
+  set outerHTML(v) {
+    if (!allowBannedWrite('outerHTML', this)) throw new Error('Harness violation: outerHTML assignment');
+    // Replace this node with what the markup parses to, as a browser would.
+    const parent = this.parentNode;
+    const nodes = parseFragment(this.ownerDocument, String(v));
+    if (!parent) { this._innerHTML = String(v); return; }
+    const index = parent.childNodes.indexOf(this);
+    this.parentNode = null;
+    parent.childNodes.splice(index, 1, ...nodes);
+    for (const node of nodes) node.parentNode = parent;
+  }
+  insertAdjacentHTML(position, html) {
+    if (!allowBannedWrite('insertAdjacentHTML', this)) throw new Error('Harness violation: insertAdjacentHTML');
+    const nodes = parseFragment(this.ownerDocument, String(html));
+    const place = String(position || 'beforeend').toLowerCase();
+    if (place === 'beforeend') { for (const node of nodes) this.appendChild(node); return; }
+    if (place === 'afterbegin') { for (const node of nodes.reverse()) this.insertBefore(node, this.firstChild); return; }
+    const parent = this.parentNode;
+    if (!parent) return;
+    const index = parent.childNodes.indexOf(this);
+    if (place === 'beforebegin') { parent.childNodes.splice(index, 0, ...nodes); }
+    else { parent.childNodes.splice(index + 1, 0, ...nodes); }
+    for (const node of nodes) node.parentNode = parent;
+  }
 
   /* ---- events ---- */
   addEventListener(type, fn) {
@@ -485,6 +655,17 @@ export function createDom(options = {}) {
   const body = root.querySelector('body') || root.appendChild(document.createElement('body'));
   document.documentElement = root;
   document.body = body;
+  // document.head is where the agent runtime injects its stylesheet. The desk pages never asked for
+  // it - they link their CSS from the markup - so it is created on first read rather than always, and
+  // a document that declares a <head> keeps the one it declared.
+  let head = root.querySelector('head');
+  Object.defineProperty(document, 'head', {
+    configurable: true,
+    get() {
+      if (!head) head = root.insertBefore(document.createElement('head'), body);
+      return head;
+    },
+  });
   document.activeElement = body;
   // document.querySelector must see <head> too, so search from the root element.
   function bodyOrRoot() { return root; }
@@ -543,6 +724,21 @@ export function createDom(options = {}) {
     addEventListener() {},
     removeEventListener() {},
     scrollTo() {},
+    // The agent runtime reads these the way a page does: it cleans a key out of the address with
+    // history.replaceState, and it asks matchMedia about reduced motion. They were not needed by the
+    // desk pages, which is why they are added now rather than having been missing before.
+    history: {
+      entries: [],
+      replaceState(state, title, to) { this.entries.push(['replace', String(to)]); },
+      pushState(state, title, to) { this.entries.push(['push', String(to)]); },
+      back() {}, forward() {}, go() {},
+    },
+    open(target, name) { window.opened.push(String(target)); return null; },
+    opened: [],
+    getComputedStyle: () => ({ getPropertyValue: () => '', paddingLeft: '0px' }),
+    navigator: { userAgent: 'LoopClear test harness', clipboard: { writeText: async () => {} }, share: undefined, maxTouchPoints: 0 },
+    requestAnimationFrame: (fn) => setTimeout(() => fn(Date.now()), 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
   };
 
   const globals = {
@@ -552,6 +748,14 @@ export function createDom(options = {}) {
     sessionStorage,
     fetch: fetchSpy,
     LCEvent,
+    // Bare globals, because browser code writes `location.search` and not `window.location.search`.
+    // The runtime reads `location` unqualified and threw on import until these were defined here.
+    location,
+    history: window.history,
+    matchMedia: window.matchMedia,
+    navigator: window.navigator,
+    requestAnimationFrame: window.requestAnimationFrame,
+    getComputedStyle: window.getComputedStyle,
   };
 
   return {
@@ -631,6 +835,9 @@ export function jsonResponse(body, options = {}) {
         }
       : null,
     text: () => Promise.resolve(text),
+    // Real Response objects carry json(); code that reads a body as JSON (the agent runtime does)
+    // should not have to special-case the harness, and a stub without it hides a live path.
+    json: async () => JSON.parse(text),
     arrayBuffer: () => Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
   };
 }
@@ -642,6 +849,9 @@ export function errorResponse(status = 404) {
     headers: { get: () => null },
     body: null,
     text: () => Promise.resolve(''),
+    // A browser rejects here rather than returning null, and callers that do `await resp.json()` on an
+    // error should see that in the harness too.
+    json: async () => { throw new TypeError('Unexpected end of JSON input'); },
   };
 }
 

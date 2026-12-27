@@ -179,8 +179,9 @@ async function main() {
     process.stdout.write(`\n${checked - failed}/${checked} desks clean. `
       + (chrome
         ? 'The page check ran, so this is the same gate the judges run.\n'
-        : 'This is NOT the whole gate: page.runs, page.model, page.grounded, page.asks and page.key need a '
-          + 'browser. Run the same command against the deployed https URL on a machine with Chrome.\n')
+        : 'Files and structure only: page.runs, page.model, page.grounded, page.asks and page.key need a '
+          + 'browser. (npm test boots the runtime into the mount and checks those controls exist, which is '
+          + 'some of it; a real model exchange and layout still need Chrome.)\n')
       + 'Against a deployed site: node conformance/check_site.mjs https://<host><path>\n');
     process.exitCode = failed > 0 ? 1 : 0;
   } finally {

@@ -24,9 +24,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { createDom, install, jsonResponse, errorResponse } from './dom-harness.mjs';
+// Maps https://loopclear.github.io/... onto sites/... so the runtime's own dynamic import of the
+// published actions module can execute here. Harmless when unused; only desk URLs are intercepted.
+register('./https-esm-loader.mjs', import.meta.url);
+
+import { createDom, install, jsonResponse, errorResponse, setBannedWritePolicy, bannedWrites } from './dom-harness.mjs';
 import { ActionRegistry } from '../agentic/runtime/actions.js';
 import { AgentNetwork, validateNetwork } from '../agentic/runtime/kernel.js';
 import { buildToolTable } from '../agentic/runtime/runner.js';
@@ -753,5 +758,53 @@ test('the one-command self-check fails loudly instead of reporting a clean site 
     assert.match(`${error.stdout}${error.stderr}`, /NO RESULTS/);
   } finally {
     fs.rmSync(stub, { recursive: true, force: true });
+  }
+});
+
+test('the vendored runtime boots into the assistant mount and renders the controls the checker drives', async () => {
+  // Until this test existed, "the assistant mounts" was only checked by reading the section's copy:
+  // the harness threw inside the runtime's first import, site.js caught it exactly as it is written to
+  // do, and every assertion about the mounted assistant passed with no assistant mounted at all.
+  //
+  // So: open the runtime-only exemption, import a fresh copy of the published site.js (the module
+  // mounts itself on import, and Node has already cached the instance the earlier tests used, so a
+  // cache-busting query is the only way to watch a real boot happen), and require the controls that
+  // the organizers' page check types into to actually appear in the document.
+  const page = await bootSite('desk-a');
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => { errors.push(args.map((a) => (a && a.stack ? a.stack : String(a))).join(' ')); };
+  setBannedWritePolicy(['/sites/desk-a/runtime/', '/agentic/runtime/']);
+  try {
+    // A cache-busting query gives a second instance of the published module, whose import-time
+    // mount is the one this test watches: the instance the earlier tests used already booted, and
+    // it did so without the exemption (which is what the page's own failure notice was written for).
+    await import(`../sites/${page.desk}/site.js?mounted-by-test=1`);
+    await page.dom.flush(80);
+    assert.match(page.dom.dump('#assistant-status'), /AI provider key/,
+      `the assistant did not boot: ${page.dom.dump('#assistant-status')} | ${errors.join(' | ')}`);
+    const ids = new Set(page.dom.ids());
+    for (const id of ['ns-input', 'ns-send', 'ns-key', 'ns-apply']) {
+      assert.ok(ids.has(id), `the runtime rendered no #${id}, so the page check would find nothing to drive`);
+    }
+    // The exemption must be exactly that: narrow, used, and never reachable from our own modules.
+    const exempt = bannedWrites();
+    assert.ok(exempt.length > 0, 'the exemption was never used, so this proved nothing about the runtime');
+    for (const write of exempt) {
+      assert.match(write.frame, /\/runtime\/[A-Za-z0-9._-]+\.js/, `exempted ${write.kind} came from ${write.frame}`);
+    }
+    assert.ok(exempt.some((write) => write.frame.includes('/runtime/ui.js')),
+      'none of the exempted writes came from the interface code, so the mount was not what used them');
+    assert.ok(page.dom.document.head.children.some((node) => node.localName === 'style'),
+      'the runtime never injected its stylesheet');
+    // The chat box the checker types into must be reachable and editable, not merely present.
+    const input = page.dom.document.getElementById('ns-input');
+    input.value = 'Can the arduino kit reach me?';
+    await page.dom.flush(4);
+    assert.equal(input.value, 'Can the arduino kit reach me?', 'the message box is not a real input');
+  } finally {
+    console.error = original;
+    setBannedWritePolicy([]);
+    page.uninstall();
   }
 });

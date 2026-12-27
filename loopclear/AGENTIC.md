@@ -35,7 +35,7 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 26 tests that execute the actions, dialogs and bridge
+node --test tests/agent-layer.test.mjs      # 27 tests that execute the actions, dialogs and bridge
 npm run self-check                            # the organizers' conformance checker, per desk
 ```
 
@@ -160,9 +160,12 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   and produces the same `LC-xxxx-xxxx` reference as the button;
 - the bridge answers published facts with no commitments and no private limits, computes rings with
   this desk's own engine, and fails closed when a peer does not answer;
-- the mounted assistant offers the four slots the runtime renders into, and the shipped runtime still
-  defines the controls the organizers' page check drives (`#ns-input`, `#ns-send`, `#ns-key`,
-  `#ns-apply`) — so the check has something to type into;
+- **the vendored runtime really boots into the mount**: the test imports the published `site.js` with the
+  runtime-only DOM exemption open, waits for the mount, and requires `#ns-input`, `#ns-send`, `#ns-key`
+  and `#ns-apply` to exist, the message box to take text, the runtime's stylesheet to reach
+  `document.head`, and the status line to ask for a provider key instead of pretending it is connected.
+  Before that test, the harness was throwing inside the runtime's first import and `site.js` was catching
+  it as designed — so every earlier assertion about "the mounted assistant" passed with nothing mounted;
 - a desk published under a path prefix keeps every published path together: the manifest's
   `site.url`, the partner URLs in `links.json`, the `_headers` rules and the page's CSP (which names
   origins only — a CSP source with a path in it is invalid and would block the page's own frames);
@@ -172,9 +175,12 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
 
 **Not verified here, and still to be checked by a human or by the organizers' page check:**
 
-- The full page check (`check_site.mjs` without `--files-only`) needs a Chrome/Chromium binary. This
-  sandbox has Node 22 and no browser, so `page.runs`, `page.model`, `page.grounded`, `page.asks` and
-  `page.key` have not been executed. Run it once after deploying; it is one command.
+- The full page check (`check_site.mjs` without `--files-only`) needs a Chrome/Chromium binary, which
+  no browser download in this sandbox can supply. What *is* now executed instead of assumed is the part
+  that check mostly measures: the runtime boots, renders the chat box, the send button, the key field
+  and the settings panel, and asks for a key when there is none. What still needs a real browser is
+  layout, focus and the model exchange itself (`page.model`, `page.grounded`, `page.asks`). Run
+  `npm run self-check` where Chrome exists, and the deployed URL once it is live.
 - Real cross-origin behaviour: the sample desks are published under one GitHub Pages origin, so a
   partner call is same-origin in the demo and gets no consent card from the runtime (the page's own
   scan cards still do), which also means the checker's `page.asks` result cannot pass there. The build
@@ -187,6 +193,25 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   a provider has been made from this sandbox.
 - The item pool is three desks and three items, by design: the sample graph is small enough to check
   by hand. A real campus needs a canonical-key registry, which does not exist here.
+
+One of the fixes that took was in our own code: `site.js` now takes the published folder from the page's
+address instead of from `import.meta.url`. In a browser those are the same folder, and only the page's
+address is right in general — the runtime refuses to load an actions module that does not belong to the
+manifest's origin, which is the check that caught the difference.
+
+### How the runtime may touch the DOM in tests, and nothing else may
+
+The harness bans `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `.style`, because this project's own
+code must not need them. The vendored runtime does need them, and it is checked by checksum rather than
+by our style rules. So a test may open an exemption — granted **per call site, read off the stack**: only
+a file under `sites/<desk>/runtime/` or `agentic/runtime/` passes, every exempted write is recorded, and
+the test asserts the record is non-empty (an unused exemption would prove nothing) and that nothing in it
+came from our modules. Reaching that point meant bringing the harness up to the DOM the runtime actually
+uses: bare `location`, `history`, `navigator`, `requestAnimationFrame` and `getComputedStyle`, a lazily
+created `document.head`, `append`/`prepend`/`replaceChildren`, `element.dataset` reflected to `data-*`,
+`Response.json()`, and real parsing of an exempted `innerHTML` write — the runtime builds its interface
+from a template string and then reaches back for `#ns-input`, so storing the string without building
+nodes is not a mount.
 
 ## Limits inherited from the reference runtime
 
