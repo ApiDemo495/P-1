@@ -899,3 +899,212 @@ test('max_peers_per_run caps how many desks are ever offered', async () => {
     ctx.uninstall();
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* 12. hostile peer content rendered through the real UI               */
+/* ------------------------------------------------------------------ */
+
+const ATTACK_TITLE = '<img src=x onerror=alert(1)>';
+const ATTACK_NAME = '<svg/onload=alert(2)>Co-op';
+
+test('a hostile peer manifest renders as inert text and creates no live elements', async () => {
+  const ctx = await boot({
+    mutatePeer: {
+      'desk-b': (manifest) => {
+        manifest.display_name = ATTACK_NAME.slice(0, 60);
+        manifest.haves[0].title = ATTACK_TITLE;
+        manifest.wants[0].notes = 'javascript:alert(3)';
+        manifest.zone.label = '<iframe src=//evil>';
+      },
+      'desk-c': (manifest) => {
+        manifest.haves[0].title = '</title><scr' + 'ipt>alert(4)</scr' + 'ipt>';
+      },
+    },
+  });
+  try {
+    await ctx.scanAll('allow');
+    const root = ctx.dom.root;
+    assert.equal(root.querySelectorAll('img, iframe, object, embed, video, audio, source').length, 0,
+      'no media or embedded elements may exist in the rendered page');
+    assert.equal(root.querySelectorAll('script').length, 1, 'only the static module script from the markup');
+    assert.equal(root.querySelectorAll('style').length, 0, 'no injected style element');
+    assert.equal(root.querySelectorAll('[onerror], [onclick], [onload]').length, 0, 'no inline event handlers');
+    assert.equal(root.querySelectorAll('[style]').length, 0, 'no style attributes');
+
+    const rendered = ctx.dom.dump('#rings') + ctx.dom.dump('#diagnostics') + ctx.dom.dump('#own-desk-summary');
+    assert.ok(rendered.length > 200, 'content was rendered');
+    assert.equal(root.querySelectorAll('img').length, 0, 'the img tag never became an element');
+
+    const svgTexts = ctx.dom.document.querySelectorAll('.ring-svg text').map((node) => node.textContent);
+    assert.ok(svgTexts.length > 0, 'svg labels present');
+    for (const value of svgTexts) {
+      assert.equal(/[\x00-\x1F\x7F-\x9F]/.test(value), false, 'no control characters reach the DOM');
+      assert.equal(value.includes('\u202E'), false, 'no bidi override reaches the DOM');
+    }
+    assert.match(ctx.dom.dump('#audit-log'), /desk-b \u2014 HTTP 200, \d+ bytes, schema valid/);
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('hostile content cannot forge a link into the printable slip', async () => {
+  const ctx = await boot({
+    mutateConfig: (config) => {
+      config.public_contact_hint = '<a href="javascript:alert(1)">click me</a>';
+    },
+  });
+  try {
+    await ctx.scanAll('allow');
+    const commitBtn = ctx.dom.document.querySelectorAll('#rings button').find((b) => /commit_swap_leg/.test(b.textContent));
+    commitBtn.click();
+    await ctx.dom.flush(10);
+    const boxes = ctx.dom.document.querySelectorAll('.modal input[type="checkbox"]');
+    boxes[0].checked = true;
+    boxes[0].dispatchEvent(new ctx.dom.LCEvent('change'));
+    boxes[1].checked = true;
+    boxes[1].dispatchEvent(new ctx.dom.LCEvent('change'));
+    const typed = ctx.dom.document.getElementById('commit-typed');
+    typed.value = 'COMMIT';
+    typed.dispatchEvent(new ctx.dom.LCEvent('input'));
+    ctx.dom.document.querySelectorAll('.modal button').find((b) => /Record Local Commitment/.test(b.textContent)).click();
+    await ctx.dom.flush(30);
+
+    const slip = ctx.dom.document.getElementById('slip-print-root');
+    assert.ok(slip, 'print root populated');
+    assert.equal(slip.querySelectorAll('a, img, script, iframe, button').length, 0, 'the slip is text and check-off boxes only');
+    assert.match(slip.textContent, /click me/, 'the hint is present as literal text');
+    assert.match(slip.textContent, /not a legal contract/);
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('a missing Web Crypto context disables commitment instead of failing on submit', async () => {
+  const ctx = await boot();
+  const savedDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    // Browsers expose no crypto.subtle outside a secure context; emulate that shape.
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { getRandomValues: undefined, subtle: undefined },
+      configurable: true,
+      writable: true,
+    });
+
+    await ctx.scanAll('allow');
+    const commitBtn = ctx.dom.document.querySelectorAll('#rings button').find((b) => /commit_swap_leg/.test(b.textContent));
+    commitBtn.click();
+    await ctx.dom.flush(10);
+
+    const blocker = ctx.dom.document.querySelector('[data-crypto-block]');
+    assert.ok(blocker, 'the modal states why a slip is impossible');
+    assert.match(blocker.textContent, /secure context/i);
+    assert.match(blocker.textContent, /Nothing has been recorded/);
+    const confirm = ctx.dom.document.querySelectorAll('.modal button').find((b) => b.textContent.trim() === 'Record Local Commitment');
+    assert.ok(confirm, 'the confirm button is still rendered');
+    assert.equal(confirm.disabled, true, 'no half-written slip can be triggered');
+    assert.equal(ctx.dom.document.getElementById('commit-coord').disabled, true, 'inputs disabled too');
+    assert.deepEqual(ctx.dom.localStorage.keys(), [], 'commitment log untouched');
+  } finally {
+    if (savedDescriptor) Object.defineProperty(globalThis, 'crypto', savedDescriptor);
+    ctx.uninstall();
+  }
+});
+
+test('a duplicate desk_id from a second manifest URL is blocked and cannot forge an edge', async () => {
+  const ctx = await boot({
+    mutateConfig: (config) => {
+      // Same desk_id, second manifest URL: §13 keeps both as distinct peers,
+      // but desk_id is the engine's node identity, so one must be ignored.
+      config.allowed_peers.push({
+        desk_id: 'desk-b',
+        origin: 'http://127.0.0.1:4102',
+        manifest_path: '/mirror/manifest.json',
+        label: 'desk-b mirror',
+      });
+    },
+  });
+  try {
+    await ctx.scanAll('allow');
+    const audit = ctx.dom.dump('#audit-log');
+    assert.match(audit, /Blocked[\s\S]*desk_id "desk-b" was already loaded/, 'the conflict is reported');
+    const ids = ctx.app.state.desks.map((d) => d.desk_id);
+    assert.equal(ids.filter((id) => id === 'desk-b').length, 1, 'only one desk-b node participates');
+    assert.match(ctx.dom.dump('#scan-status'), /1 closed ring\(s\)/, 'the honest ring still closes');
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('a truncated search states that results are partial, from the real render path', async () => {
+  const ctx = await boot();
+  try {
+    await ctx.scanAll('allow');
+    // Lower the ceilings the shipped code reads, then re-analyse the same loaded desks.
+    ctx.app.state.search.maxSteps = 3;
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const notice = ctx.dom.document.getElementById('search-truncated-notice');
+    assert.ok(notice, 'search truncation notice rendered');
+    assert.match(notice.textContent, /Partial results: ring discovery stopped early/);
+    assert.match(notice.textContent, /leg examinations/);
+    assert.match(notice.textContent, /More rings may exist/);
+    assert.match(notice.className, /notice--warn/);
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('the candidate-leg ceiling is reported as its own notice', async () => {
+  const ctx = await boot();
+  try {
+    await ctx.scanAll('allow');
+    ctx.app.state.search.maxCandidateEdges = 1;
+    ctx.app.state.search.maxSteps = 200000;
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const notice = ctx.dom.document.getElementById('edge-cap-notice');
+    assert.ok(notice, 'edge ceiling notice rendered');
+    assert.match(notice.textContent, /Partial results: the candidate-leg ceiling \(1 legs\)/);
+    assert.match(ctx.dom.dump('#summary-stats'), /Valid legs/);
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('result notices are replaced, not stacked, when the scan runs twice', async () => {
+  const ctx = await boot();
+  try {
+    await ctx.scanAll('allow');
+    ctx.app.state.search.maxSteps = 3;
+    ctx.app.analyze(ctx.app.state.desks, false);
+    ctx.app.analyze(ctx.app.state.desks, false);
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const nodes = ctx.dom.root.querySelectorAll('#search-truncated-notice');
+    assert.equal(nodes.length, 1, `expected one notice, found ${nodes.length}`);
+    const statsRoot = ctx.dom.document.getElementById('summary-stats');
+    const siblings = statsRoot.parentNode.children.filter((c) => c.id === 'search-truncated-notice');
+    assert.equal(siblings.length, 1, 'no duplicates in the live DOM either');
+  } finally {
+    ctx.uninstall();
+  }
+});
+test('a render failure releases the scanner instead of stranding it on "Scanning…"', async () => {
+  const ctx = await boot();
+  try {
+    // Destroy the results mount point: a cloned/degraded template is a realistic fault,
+    // and the old code left state.scanning true with a disabled button forever.
+    ctx.dom.document.getElementById('summary-stats').remove();
+    await ctx.scanAll('allow');
+
+    assert.equal(ctx.app.state.scanning, false, 'scan state released');
+    assert.equal(ctx.dom.document.getElementById('scan-btn').disabled, false, 'scan can be retried');
+    const notice = ctx.dom.document.querySelector('#scan-error-notice');
+    assert.ok(notice, 'the failure is shown to the user');
+    assert.match(notice.textContent, /Could not finish showing results/);
+    assert.match(notice.className, /notice--danger/, 'class-driven, no inline style');
+    assert.ok(!/style/i.test(notice.getAttribute('style') || ''), 'no style attribute set');
+    assert.match(ctx.dom.dump('#scan-status'), /results could not be displayed/);
+    assert.match(ctx.dom.dump('#audit-log'), /Result rendering failed/);
+    assert.match(ctx.dom.dump('#audit-log'), /No data left this browser/);
+  } finally {
+    ctx.uninstall();
+  }
+});

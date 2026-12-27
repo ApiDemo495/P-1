@@ -63,6 +63,22 @@ export function buildSlipSnapshot({ ring, demo, committedAt, nonce }) {
   };
 }
 
+/**
+ * Slip references need Web Crypto, which browsers only expose in secure contexts
+ * (https:, or http://localhost / http://127.0.0.1). A community host serving plain
+ * http on a LAN address would otherwise fail with an opaque TypeError.
+ */
+export function cryptoAvailability() {
+  const missing = [];
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (!c) missing.push('crypto');
+  else {
+    if (typeof c.getRandomValues !== 'function') missing.push('crypto.getRandomValues');
+    if (!c.subtle || typeof c.subtle.digest !== 'function') missing.push('crypto.subtle.digest');
+  }
+  return { ok: missing.length === 0, missing };
+}
+
 function randomNonce() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -345,6 +361,28 @@ export function openCommitModal({ ring, desksById = {}, hostDeskId, hostOffsetMi
   const status = el('p', 'visually-hidden', '');
   status.setAttribute('aria-live', 'polite');
   modal.appendChild(status);
+
+  // Without Web Crypto there is no nonce and no slip reference: refuse up front
+  // instead of failing on the final click.
+  const cryptoCheck = cryptoAvailability();
+  if (!cryptoCheck.ok) {
+    const blocker = el(
+      'p',
+      'notice notice--danger',
+      'A commitment slip cannot be created in this browser context: ' +
+        `${cryptoCheck.missing.join(', ')} is unavailable. Web Crypto requires a secure ` +
+        'context (https://, or http://localhost / http://127.0.0.1). Re-open this desk over https ' +
+        'or localhost. Nothing has been recorded.',
+    );
+    blocker.setAttribute('data-crypto-block', '1');
+    modal.appendChild(blocker);
+    coordInput.disabled = true;
+    safetyInput.disabled = true;
+    commitInput.disabled = true;
+    confirmBtn.disabled = true;
+    cancelBtn.textContent = 'Close';
+    status.textContent = 'Commitment disabled: Web Crypto unavailable in this context.';
+  }
 
   backdrop.appendChild(modal);
 

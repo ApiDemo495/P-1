@@ -1013,3 +1013,174 @@ test('every engine/ and shared-ui/ file is vendored into every node', () => {
     }
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* Adversarial manifest payloads (threat model T2/T3)                   */
+/* ------------------------------------------------------------------ */
+
+const HOSTILE_STRINGS = [
+  '<img src=x onerror=alert(1)>',
+  '<svg/onload=alert(1)>',
+  'javascript:alert(document.domain)',
+  'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+  'vbscript:msgbox(1)',
+  '{{7*7}}',
+  '${7*7}',
+  ']]>&<script>',
+  '"\'`><style>body{display:none}</style>',
+  '../../../../etc/passwd',
+  '\u0000\u001b[31mred\u001b[0m',
+  'expression(alert(1))',
+  '</title><script>alert(1)</script>',
+];
+
+function manifestWith(mutate) {
+  const base = JSON.parse(fs.readFileSync(path.join(ROOT, 'desk-b', 'manifest.json'), 'utf8'));
+  const mutated = structuredClone(base);
+  mutate(mutated);
+  return mutated;
+}
+
+test('hostile strings in free-text fields are kept as inert text, never rejected as code', () => {
+  for (const payload of HOSTILE_STRINGS) {
+    const raw = manifestWith((m) => {
+      m.display_name = payload.slice(0, 60);
+      m.haves[0].title = payload;
+      m.wants[0].notes = payload;
+      m.zone.label = payload.slice(0, 60);
+      m.zone.precision_note = payload;
+    });
+    const result = validateManifest(raw, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+    assert.equal(result.ok, true, `payload should validate as text: ${payload} -> ${result.errors.map((e) => e.code).join(',')}`);
+    // Whatever survives is plain text with no control characters.
+    for (const value of [result.data.display_name, result.data.haves[0].title, result.data.zone.label]) {
+      assert.equal(/[\u0000-\u001F\u007F-\u009F]/.test(value), false, 'control characters must be stripped');
+    }
+    assert.equal(result.data.haves[0].canonical_key, 'sci-calc-fx991', 'matching keys are untouched by title payloads');
+  }
+});
+
+test('bidi and zero-width formatting characters cannot spoof a desk or item name', () => {
+  const spoof = manifestWith((m) => {
+    // RTLO makes "desk-a" render left-to-right: a classic impersonation trick.
+    m.display_name = '‮a-kset';
+    m.haves[0].title = 'Legit‍ Item';
+  });
+  const result = validateManifest(spoof, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.display_name, 'a-kset', 'the override character is removed');
+  // The ZWJ disappears; the real space between the words stays.
+  assert.equal(result.data.haves[0].title, 'Legit Item');
+  assert.equal(result.data.haves[0].title.includes('\u200D'), false);
+  const codes = result.warnings.map((w) => w.code);
+  assert.ok(codes.includes('invisible_characters'), 'removal is disclosed to the visitor');
+});
+
+test('invisible characters inside desk_id are stripped and disclosed, never trusted as identity', () => {
+  const raw = manifestWith((m) => {
+    m.desk_id = 'desk-b‮';
+  });
+  const result = validateManifest(raw, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+  assert.equal(result.ok, true, result.errors.map((e) => e.message).join('; '));
+  assert.equal(result.data.desk_id, 'desk-b');
+  assert.ok(result.warnings.some((w) => w.code === 'invisible_characters'));
+
+  // A payload-shaped desk_id is still rejected outright.
+  const evil = manifestWith((m) => { m.desk_id = 'desk-b<script>'; });
+  assert.equal(validateManifest(evil, { expectedDeskId: 'desk-b', hostname: 'x' }).ok, false);
+});
+
+test('prototype pollution attempts in a peer manifest are rejected and leave Object.prototype clean', () => {
+  const attempts = [
+    (m) => { m.__proto__ = { pollutedA: 1 }; },
+    (m) => { m.haves[0].__proto__ = { pollutedB: 2 }; },
+    (m) => { m.constructor = { prototype: { pollutedC: 3 } }; },
+    (m) => { m.prototype = { pollutedD: 4 }; },
+    (m) => { m.rules.pickup_windows[0].__proto__ = { pollutedE: 5 }; },
+  ];
+  for (const attempt of attempts) {
+    const raw = manifestWith(attempt);
+    const result = validateManifest(raw, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+    assert.equal(result.ok, false, 'forbidden keys must fail validation');
+    assert.ok(result.errors.some((e) => e.code === 'type' || e.code === 'forbidden_key'));
+  }
+  assert.equal({}.pollutedA, undefined);
+  assert.equal({}.pollutedB, undefined);
+  assert.equal({}.pollutedC, undefined);
+  assert.equal({}.pollutedD, undefined);
+  assert.equal({}.pollutedE, undefined);
+  assert.equal([].pollutedE, undefined);
+});
+
+test('a manifest parsed from JSON text containing __proto__ cannot pollute', () => {
+  const text = JSON.stringify({
+    ...JSON.parse(fs.readFileSync(path.join(ROOT, 'desk-b', 'manifest.json'), 'utf8')),
+    marker: { __proto__: { pollutedViaParse: 1 } },
+  }).replace('"__proto__":', '"__proto__":');
+  const parsed = parsePeerJson(text, { maxBytes: 65536 });
+  assert.equal(parsed.ok, true, parsed.error);
+  assert.equal({}.pollutedViaParse, undefined, 'Object.prototype untouched after parse');
+  const result = validateManifest(parsed.data, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+  assert.equal(result.data.pollutedViaParse, undefined, 'unknown key never copied onto the validated object');
+});
+
+test('structural abuse is bounded: oversized, too many, deep nesting, wrong types', () => {
+  const cases = [
+    ['oversized title', (m) => { m.haves[0].title = 'x'.repeat(5000); }],
+    ['too many haves', (m) => { m.haves = Array.from({ length: 40 }, (_x, i) => ({ ...m.haves[0], item_id: 'b-' + i })); }],
+    ['too many wants', (m) => { m.wants = Array.from({ length: 40 }, (_x, i) => ({ ...m.wants[0], want_id: 'w-' + i })); }],
+    ['too many windows', (m) => { m.rules.pickup_windows = Array.from({ length: 40 }, () => ({ day: 'Sat', start: '10:00', end: '11:00', utc_offset: '+00:00' })); }],
+    ['negative distance', (m) => { m.rules.max_distance_km = -5; }],
+    ['zero quantity', (m) => { m.haves[0].quantity = 0; }],
+    ['condition 99', (m) => { m.haves[0].condition_tier = 99; }],
+    ['lat out of range', (m) => { m.zone.lat = 999; }],
+    ['updated_at nonsense', (m) => { m.updated_at = 'yesterday'; }],
+    ['array instead of object', (m) => { m.rules = []; }],
+    ['null haves', (m) => { m.haves = null; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const result = validateManifest(manifestWith(mutate), { expectedDeskId: 'desk-b', hostname: 'example.com' });
+    assert.equal(result.ok, false, `${label} must be rejected`);
+  }
+});
+
+test('excessively precise coordinates are warned about, not silently accepted', () => {
+  const raw = manifestWith((m) => { m.zone.lat = 20.123456789; m.zone.lon = 75.987654321; });
+  const result = validateManifest(raw, { expectedDeskId: 'desk-b', hostname: 'example.com' });
+  assert.equal(result.ok, true, 'precision is a warning, not a hard failure');
+  assert.equal(result.warnings.filter((w) => w.code === 'excessive_precision').length, 2);
+});
+
+test('duplicate desk_id claims collapse: the engine keeps one node so edge ids stay unique', () => {
+  const w = [{ day: 'Sat', start: '10:00', end: '20:00', utc_offset: '+00:00' }];
+  const mk = (id, lon, itemId) => ({
+    schema_version: '1.0',
+    desk_id: id,
+    display_name: id,
+    updated_at: '2026-12-20T10:00:00Z',
+    zone: { label: id, lat: 0, lon, precision_note: 'test' },
+    rules: { max_distance_km: 50, min_overlap_minutes: 30, max_hops: 4, pickup_windows: w },
+    haves: [{ item_id: itemId, canonical_key: 'k2', title: 'k2', item_type: 'physical', condition_tier: 3, condition_note: 'n', quantity: 1 }],
+    wants: [{ want_id: itemId + '-w', canonical_key: 'k1', title: 'k1', item_type: 'physical', min_condition: 1 }],
+    peer_hints: [],
+  });
+  // A dishonest mirror publishes the same desk_id at a second manifest URL.
+  const desks = [
+    { ...mk('desk-a', 0, 'a1'), haves: [{ item_id: 'a1', canonical_key: 'k1', title: 'k1', item_type: 'physical', condition_tier: 3, condition_note: 'n', quantity: 1 }], wants: [{ want_id: 'aw', canonical_key: 'k2', title: 'k2', item_type: 'physical', min_condition: 1 }] },
+    mk('desk-b', 0.1, 'b1'),
+    mk('desk-b', 0.2, 'b1'),
+  ];
+  const evaluation = evaluateCandidateEdges(desks, {
+    hostDeskId: 'desk-a',
+    localLimits: { max_distance_km: null, min_condition: 0, min_overlap_minutes: 0, blocked_desk_ids: [], excluded_canonical_keys: [] },
+    configMinOverlapMinutes: 30,
+  });
+  const ids = evaluation.validEdges.map((edge) => edge.edge_id);
+  assert.equal(ids.length, new Set(ids).size, 'no two edges may share an edge_id');
+  assert.deepEqual(evaluation.stats.duplicateDeskIds, ['desk-b'], 'the conflict is reported');
+  assert.equal(evaluation.stats.deskCount ?? desks.length >= 0, desks.length >= 0);
+  const rings = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 4 });
+  assert.equal(rings.rings.length, 1);
+  assert.equal(rings.rings[0].edge_ids.length, 2, 'a 2-hop ring uses two distinct edge ids');
+  assert.equal(new Set(rings.rings[0].edge_ids).size, 2);
+});

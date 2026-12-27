@@ -109,9 +109,10 @@ loopclear/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
 │   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
 ├── tests/
-│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (50)
-│   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound (11)
-│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (22)
+│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (58)
+│   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
+│   │                                property-based invariants, dense-graph bounds (16)
+│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (30)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 └── README.md
 ```
@@ -177,8 +178,20 @@ gives a working GitHub Pages site with no path surprises.
   Canonicalization rotates the edge sequence to its lexicographically smallest form, which
   also deduplicates `A→B→C→A` and `B→C→A→B`.
 * Candidates are sorted deterministically; **`maxRings` is applied only after ranking**.
-  A separate **search-step ceiling** (`maxSteps`, default 200 000) bounds the DFS and sets
-  `stats.truncated: true` when reached, so a truncated result is always visibly incomplete.
+  Two independent ceilings keep a pathological graph from exhausting the browser:
+  * `maxCandidateEdges` (default 20 000) caps the leg graph itself and is enforced **per
+    candidate leg**, so `stats.candidateEdgesTruncated` means "not every pair was examined";
+  * `maxSteps` (default 200 000) counts **edge examinations**, i.e. the real unit of work —
+    counting popped DFS states instead let each visit rescan thousands of outgoing legs.
+  A tracked-ring ceiling (5 000 distinct rings) stops enumeration before memory blows up.
+  Each ceiling sets `stats.truncated: true` plus `stats.truncationReason`
+  (`max_steps` | `ring_cap`), and the page renders it as a visible
+  `#edge-cap-notice` / `#search-truncated-notice` warning, so a partial result is never
+  presented as a complete one. The ceilings live on `state.search` so they can be lowered
+  in a console (and in the UI suite) to exercise the partial-results path for real.
+* Desk identity is `desk_id`: if two loaded manifests claim the same `desk_id`, the engine
+  keeps the first, reports it in `stats.duplicateDeskIds`, and the UI warns. Without this a
+  mirror could forge ring membership.
 * Ranking: fewest hops → largest bottleneck overlap → smallest total distance → canonical
   key.
 * `sharedSlotOverlap` reports the **simultaneous** free window across *all* legs of the
@@ -226,6 +239,12 @@ On confirm it builds a canonical JSON snapshot, adds a local ISO timestamp plus 
 truncates to a slip reference such as **`LC-8F2A-91C4`**. Nothing is transmitted.
 Re-committing the same ring is refused until local data is cleared.
 
+`crypto.subtle` only exists in a secure context, so serving a node over plain `http` on a
+LAN address (not `localhost`/`127.0.0.1`) would otherwise throw on submit. The modal checks
+`cryptoAvailability()` first: it disables the inputs and the confirm button, renames Cancel to
+"Close", and explains that a commitment cannot be recorded without a secure context. Nothing
+is half-written and no stack trace is shown.
+
 The printable slip renders one page: reference code, creation timestamp, every directed leg
 with item title, condition tier and best overlapping window in the host offset, public
 coordination hints only, a check-off box per handoff, the meetup safety box, the demo
@@ -242,7 +261,8 @@ central server, not a legal contract."*
 | T2 | **XSS via malicious peer manifest** (titles, notes, labels) | No `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`eval`/`new Function` anywhere; every node built with `createElement`/`createElementNS` + `textContent`; attribute allowlist; `javascript:` URLs rejected; CSP `script-src 'self'`; tests assert the ban | DOM-property (`__proto__`) pollution blocked by the validator's plain-object + reserved-key checks |
 | T3 | **Prototype pollution from untrusted JSON** | Allowlist validation rejects `__proto__`, `constructor`, `prototype`, unknown keys (stripped + warned); `JSON.parse` never merged into live objects; deep `cleanCopy` | — |
 | T4 | **Data exfiltration via peer hints** | Hints shown `Untrusted peer_hint — BLOCKED` unless the exact origin is in `allowed_peers`; origin re-checked immediately before `fetch()`; `credentials: 'omit'`; `redirect: 'error'`; `no-referrer`; per-run peer cap; dedupe by `desk_id` + full manifest URL so circular hints cannot loop | A `GET` still leaks IP + user-agent to hosts you approve — stated on each consent card |
-| T5 | **Oversized / slow peer responses (DoS on the visitor)** | Incremental stream byte cap with abort, `AbortController` timeout, capped `max_peers_per_run`, bounded search with `truncated` flag | A pathological host can still stall one leg until the timeout |
+| T5 | **Oversized / slow peer responses (DoS on the visitor)** | Incremental stream byte cap with abort, `AbortController` timeout, capped `max_peers_per_run`, three bounded search ceilings (`maxCandidateEdges`, `maxSteps`, ring cap) each reported as a visible partial-results notice | A pathological host can still stall one leg until the timeout |
+| T10 | **Desk-identity spoofing / display spoofing** | Duplicate `desk_id` from a second manifest URL is dropped and audited (`acceptPeerManifest`), and the engine de-duplicates by `desk_id` as a second line of defence; bidi (U+202E), zero-width and other invisible format characters are stripped from every string, with an `invisible_characters` warning | Zone labels and titles are still human-authored claims; verify in person |
 | T6 | **PII leakage in your own manifest** | Coarse zone labels, rounded coordinates, validator warning above 4 decimal places, `PRIVACY_CHECKLIST.md`, no address fields in the schema | Publishing is a human act; the checklist is the control |
 | T7 | **Stale vendored code / CSP drift** | `sync-vendor.mjs` regenerates `connect-src` from each config; `node --test` **fails** if any `vendor/` copy differs from source or the CSP matches neither config nor dev origins | GitHub Pages caches aggressively; re-deploy after edits |
 | T8 | **Precision loss in distance** | Exact float comparison for thresholds, separate rounded *display* value | Haversine on rounded zone coordinates is approximate by design |
@@ -272,16 +292,18 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (83 tests, `npm test`)
+### Executed automatically (104 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
-| Engine | Demo dataset (0 two-way, 1 canonical ring, `desk-a ⇢ desk-c` rejected on `condition_tier` only), 4-way discovery + rotation dedupe, ring identity by `edge_id` sequence, ranking order, `maxRings` applied **after** ranking, `maxSteps` → `truncated: true`, self-loops, distance/overlap/condition precedence, host-only private limits, whole-ring blocks/exclusions, `time_slot` items, `effectiveMaxHops` clamp, shuffle-invariance |
+| Engine | Demo dataset (0 two-way, 1 canonical ring, `desk-a ⇢ desk-c` rejected on `condition_tier` only), 4-way discovery + rotation dedupe, ring identity by `edge_id` sequence, ranking order, `maxRings` applied **after** ranking, `maxSteps` → `truncated: true`, self-loops, distance/overlap/condition precedence, host-only private limits, whole-ring blocks/exclusions, `time_slot` items, `effectiveMaxHops` clamp, shuffle-invariance, duplicate-`desk_id` de-duplication |
+| Property-based | 200 seeded desk universes (deterministic LCG, no `Math.random`) checked for: unique `edge_id`s, no self-loops, key/type/condition/overlap/distance actually holding for every accepted leg, unique `ring_id`s, no repeated desk, closed forward walk, canonical rotation to the smallest desk id, ranking order, permutation invariance; plus overlap symmetry over 300 seeded window pairs and haversine symmetry/bounds |
+| Resource bounds | 12 desks at the schema item maxima (13 728 legs) finishes in ~250 ms / 26 MB, `maxCandidateEdges` stops at exactly the requested count, `maxSteps` bounds edge examinations, a dense multigraph hits the ring ceiling instead of OOM (this replaced a reproducible heap exhaustion) |
 | Window math | `24:00` end, cross-midnight and week-boundary intervals, overlap produced purely by UTC-offset conversion (`+14:00`, `-00:30`), interval split preserving duration, host-offset display strings |
-| Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, non-JSON payloads, optional-by-null private limits |
+| Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, bidi/zero-width stripping (`invisible_characters`), non-JSON payloads, optional-by-null private limits |
 | Hardened fetch | `application/json` required (no `.json` fallback), incremental byte cap aborting mid-stream, allowlist rejection **before** `fetch` is called |
 | CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness, and that every `engine/`+`shared-ui/` file is in `VENDOR_FILES` and present in all four nodes (guards verified to fail on deliberate drift) |
-| Runtime UI | Boots the real `desk-a/index.html` in a DOM stub: same-origin-only load, one-consent-card-at-a-time, honest metadata disclosure text, exact `RequestInit` on every peer fetch, Skip/Abort paths, offline peer + HTML reply + mismatched `desk_id` + oversized body + timeout clamp, results/stats/diagnostics text, keyboard-focusable SVG nodes, reduced-motion, commitment modal gating (`COMMIT`, two boxes, focus trap, Escape), slip reference format, re-commit guard, print root, demo isolation into `:demo-commitments`, storage namespacing between two desks on one origin |
+| Runtime UI | Boots the real `desk-a/index.html` in a DOM stub: same-origin-only load, one-consent-card-at-a-time, honest metadata disclosure text, exact `RequestInit` on every peer fetch, Skip/Abort paths, offline peer + HTML reply + mismatched `desk_id` + oversized body + timeout clamp, hostile manifest text rendered inert (no `img`/`iframe`/`on*` attributes, SVG labels survive escaping), results/stats/diagnostics text, keyboard-focusable SVG nodes, reduced-motion, commitment modal gating (`COMMIT`, two boxes, focus trap, Escape), missing-Web-Crypto state (no `crypto.subtle` → disabled form, explanatory notice, no half-written slip), slip reference format, re-commit guard, print root, demo isolation into `:demo-commitments`, storage namespacing between two desks on one origin, duplicate-`desk_id` peer blocked, visible partial-results notices, notices replaced not stacked on re-scan, and recovery when rendering throws (`state.scanning` released, button re-enabled, `#scan-error-notice`) |
 
 The DOM harness deliberately **throws** on `innerHTML`, `insertAdjacentHTML`,
 `style` attributes and `.style` writes, and on `getElementById` for an id the page
@@ -303,6 +325,10 @@ live, so the zero counts are not vacuous.
    scan across genuinely different origins.
 6. **CSP enforcement.** DevTools console: attempt `fetch('https://example.com')` from the
    page and confirm the browser blocks it (the stub cannot emulate enforcement).
+7. **Non-secure-context serving.** Open the node over `http://<LAN-IP>:4101/` and confirm the
+   commitment form shows the secure-context notice with everything disabled, rather than
+   failing silently. (The disabled path is executed in tests; only the real browser rendering
+   of it is manual.)
 
 ### Known limits
 

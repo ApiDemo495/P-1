@@ -12,7 +12,17 @@ const DESK_ID_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const ITEM_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CANONICAL_KEY_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
-const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+// C0/C1 controls plus the invisible formatting characters that make text spoofing
+// possible: BOM/zero-width chars, joiners, and the bidi control set
+// (LRE/RLE/PDF/LRO/RLE and the Unicode 6.3 isolates LRI/RLI/FSI/PDI).
+// Stripping these keeps a peer's desk_id or item title from rendering as something
+// other than what it is (Trojan Source / RTLO impersonation).
+const CONTROL_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u2028\u2029]/g;
+
+// Subset used only for reporting: which characters triggered the warning above.
+const INVISIBLE_FORMAT_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u2028\u2029]/;
 const DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
 
 const CONFIG_KEYS = new Set([
@@ -132,6 +142,17 @@ function text(ctx, obj, key, path, { min = 1, max = 60, required = true } = {}) 
     return null;
   }
   const cleaned = stripControlChars(raw).trim();
+  // A peer can try to impersonate another desk by wrapping a name in invisible
+  // formatting (RTLO, zero-width joiners, bidi isolates). The characters are removed
+  // rather than rejected, but the visitor is told that the text was altered.
+  if (INVISIBLE_FORMAT_RE.test(raw)) {
+    warn(
+      ctx,
+      path,
+      'invisible_characters',
+      `Invisible formatting characters (bidi control or zero-width) were removed from "${key}".`,
+    );
+  }
   if (cleaned.length < min) {
     error(ctx, path, 'too_short', `Field "${key}" must be at least ${min} character(s).`);
     return null;
@@ -193,6 +214,14 @@ function validateDeskId(ctx, value, path) {
     return null;
   }
   const cleaned = stripControlChars(value).trim();
+  if (INVISIBLE_FORMAT_RE.test(value)) {
+    warn(
+      ctx,
+      path,
+      'invisible_characters',
+      'Invisible formatting characters were removed from desk_id; the desk is identified by its plain slug.',
+    );
+  }
   if (!DESK_ID_RE.test(cleaned)) {
     error(ctx, path, 'invalid_desk_id', 'desk_id must match /^[a-z0-9][a-z0-9-]{1,39}$/.');
     return null;

@@ -260,20 +260,48 @@ export function evaluateCandidateEdges(desks, options = {}) {
   const list = Array.isArray(desks) ? desks : [];
   const hostDeskId = typeof options.hostDeskId === 'string' ? options.hostDeskId : null;
   const local = normalizeLocalLimits(options.localLimits);
+  // Safety ceiling: 12 desks each carrying the schema maximum of 25 haves and 25
+  // wants produce ~82k candidate edges, and the ring search multiplies that by its
+  // own branching factor. Cap the graph and report the truncation.
+  const maxCandidateEdges = Number.isFinite(options.maxCandidateEdges)
+    ? Math.max(1, Math.floor(options.maxCandidateEdges))
+    : 20000;
+  let edgesTruncated = false;
   const configMinOverlap =
     typeof options.configMinOverlapMinutes === 'number' && Number.isFinite(options.configMinOverlapMinutes)
       ? options.configMinOverlapMinutes
       : 0;
 
   const sorted = [...list].sort((a, b) => compareStrings(String(a.desk_id), String(b.desk_id)));
+
+  // Desk identity is desk_id. If two loaded manifests claim the same desk_id (one host
+  // publishing the same slug at two manifest URLs, or a dishonest mirror), every edge id
+  // derived from it would collide and ring identity would break. Keep the first
+  // occurrence — stable sort makes that the caller's allowlist order — and report the
+  // conflict so the UI can surface it.
+  const uniqueDesks = [];
+  const duplicateDeskIds = [];
+  const seenDeskIds = new Set();
+  for (const item of sorted) {
+    const id = item && item.desk_id ? String(item.desk_id) : '';
+    if (!id) continue;
+    if (seenDeskIds.has(id)) {
+      if (!duplicateDeskIds.includes(id)) duplicateDeskIds.push(id);
+      continue;
+    }
+    seenDeskIds.add(id);
+    uniqueDesks.push(item);
+  }
+
   const validEdges = [];
   const rejectedEdges = [];
   const edgeDiagnostics = [];
   let evaluatedPairs = 0;
 
-  for (const giver of sorted) {
+  for (const giver of uniqueDesks) {
     if (!giver || !Array.isArray(giver.haves) || !Array.isArray(giver.wants)) continue;
-    for (const receiver of sorted) {
+    if (edgesTruncated) break;
+    for (const receiver of uniqueDesks) {
       if (!receiver || !Array.isArray(receiver.haves) || !Array.isArray(receiver.wants)) continue;
       if (giver.desk_id === receiver.desk_id) continue; // self-loops rejected
       const involvesHost =
@@ -281,6 +309,12 @@ export function evaluateCandidateEdges(desks, options = {}) {
 
       for (const have of giver.haves) {
         for (const want of receiver.wants) {
+          // The ceiling is enforced per candidate leg, not per desk pair: one pair can
+          // hold up to 25x25 legs, and overshooting made the cap meaningless (520 > 500).
+          if (validEdges.length >= maxCandidateEdges) {
+            edgesTruncated = true;
+            break;
+          }
           // Only exact key + type matches are candidates (edge semantics).
           if (have.canonical_key !== want.canonical_key) continue;
           if (have.item_type !== want.item_type) continue;
@@ -409,8 +443,11 @@ export function evaluateCandidateEdges(desks, options = {}) {
             });
           }
         }
+        if (edgesTruncated) break;
       }
+      if (edgesTruncated) break;
     }
+    if (edgesTruncated) break;
   }
 
   validEdges.sort((a, b) => compareStrings(a.edge_id, b.edge_id));
@@ -425,6 +462,10 @@ export function evaluateCandidateEdges(desks, options = {}) {
       evaluatedPairs,
       validEdges: validEdges.length,
       rejectedEdges: rejectedEdges.length,
+      desksConsidered: uniqueDesks.length,
+      duplicateDeskIds,
+      candidateEdgesTruncated: edgesTruncated,
+      maxCandidateEdges,
     },
   };
 }
@@ -525,7 +566,13 @@ export function findSwapRings(validEdges, options = {}) {
 
   const ringsById = new Map();
   let steps = 0;
+  let budget = 0;
   let truncated = false;
+  let truncationReason = null;
+
+  // Bounded memory: in a dense graph the number of distinct rings dwarfs anything
+  // a person could review, and holding all of them is what exhausts the heap.
+  const MAX_TRACKED_RINGS = 5000;
 
   for (const start of deskIds) {
     if (truncated) break;
@@ -535,19 +582,31 @@ export function findSwapRings(validEdges, options = {}) {
     const visit = (node) => {
       if (truncated) return;
       steps += 1;
-      if (steps > maxSteps) {
-        truncated = true;
-        return;
-      }
       const outgoing = adjacency.get(node) || [];
       for (const edge of outgoing) {
+        // maxSteps budgets EDGE EXAMINATIONS (the unit of work), not node visits.
+        // Counting visits alone let each visit scan thousands of outgoing edges:
+        // a 12-desk manifest at the schema item maxima exhausted the heap.
+        budget += 1;
+        if (budget > maxSteps) {
+          truncated = true;
+          truncationReason = 'max_steps';
+          return;
+        }
         if (truncated) return;
         if (edge.to_desk === start) {
           const cycleLength = path.length + 1;
           if (cycleLength >= minHops && cycleLength <= maxHops) {
             const cycleEdges = [...path, edge];
             const key = canonicalEdgeKey(cycleEdges);
-            if (!ringsById.has(key)) ringsById.set(key, buildRing(cycleEdges));
+            if (!ringsById.has(key)) {
+              if (ringsById.size >= MAX_TRACKED_RINGS) {
+                truncated = true;
+                truncationReason = 'ring_cap';
+                return;
+              }
+              ringsById.set(key, buildRing(cycleEdges));
+            }
           }
           continue;
         }
@@ -590,6 +649,11 @@ export function findSwapRings(validEdges, options = {}) {
       validEdges: edges.length,
       rejectedEdges: Number.isFinite(options.rejectedEdges) ? options.rejectedEdges : 0,
       truncated,
+      truncationReason,
+      deskVisits: steps,
+      edgeExaminations: budget,
+      maxSteps,
+      distinctRingsTracked: ringsById.size,
     },
   };
 }

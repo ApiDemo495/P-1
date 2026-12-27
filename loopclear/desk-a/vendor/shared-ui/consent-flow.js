@@ -221,14 +221,35 @@ const state = {
   audit: [],
   scanning: false,
   demo: Boolean(demoToggle && demoToggle.checked),
+  // Engine ceilings. Kept on state so a developer (and tests/browser-flow.test.mjs) can
+  // lower them and watch the partial-results notices render from the real code path.
+  search: { maxSteps: 200000, maxCandidateEdges: 20000 },
 };
 
+// The host desk's UTC offset, used for every meetup-time display. A desk may publish
+// windows with different offsets, so take the most common one; ties resolve to the
+// earliest window, which keeps the display stable across runs.
 const hostOffsetMinutes = () => {
   const windows = state.manifest && state.manifest.rules ? state.manifest.rules.pickup_windows : [];
-  const first = windows[0];
-  if (!first) return 0;
-  const offset = parseUtcOffset(first.utc_offset);
-  return offset === null ? 0 : offset;
+  const counts = new Map();
+  for (const window of windows) {
+    const offset = parseUtcOffset(window.utc_offset);
+    if (offset === null) continue;
+    counts.set(offset, (counts.get(offset) || 0) + 1);
+  }
+  if (counts.size === 0) return 0;
+  let best = null;
+  let bestCount = -1;
+  for (const window of windows) {
+    const offset = parseUtcOffset(window.utc_offset);
+    if (offset === null) continue;
+    const count = counts.get(offset);
+    if (count > bestCount) {
+      bestCount = count;
+      best = offset;
+    }
+  }
+  return best === null ? 0 : best;
 };
 
 /* ------------------------------------------------------------------ */
@@ -519,6 +540,46 @@ function renderOwnDesk() {
 function renderResults(summary, ringsResult, evaluation, demo) {
   const statsRoot = document.getElementById('summary-stats');
   clear(statsRoot);
+
+  // Notices above the stats grid are keyed so re-scanning replaces rather than stacks them.
+  const notices = [];
+  if (evaluation.stats.duplicateDeskIds && evaluation.stats.duplicateDeskIds.length > 0) {
+    notices.push([
+      'duplicate-desk-notice',
+      `Duplicate desk_id ignored by the engine: ${evaluation.stats.duplicateDeskIds.join(', ')}. ` +
+        'Only the first manifest loaded for each desk_id takes part in ring discovery.',
+    ]);
+  }
+  if (summary.stats.candidateEdgesTruncated) {
+    notices.push([
+      'edge-cap-notice',
+      `Partial results: the candidate-leg ceiling (${summary.stats.maxCandidateEdges} legs) was reached, ` +
+        'so not every desk pair was examined. Tighter private limits (distance, condition, overlap) shrink the graph.',
+    ]);
+  }
+  if (summary.stats.truncated) {
+    const why =
+      summary.stats.truncationReason === 'ring_cap'
+        ? `the tracked-ring ceiling (${summary.stats.distinctRingsTracked} distinct rings) was reached`
+        : `the search budget (${state.search.maxSteps} leg examinations) was spent`;
+    notices.push([
+      'search-truncated-notice',
+      `Partial results: ring discovery stopped early because ${why}. ` +
+        'More rings may exist that are not listed below.',
+    ]);
+  }
+  for (const [id, text] of notices) {
+    // querySelector (not getElementById) because these ids only exist after the first
+    // render, and a missing id must read as null rather than throw.
+    const previous = document.querySelector('#' + id);
+    if (previous) previous.remove();
+    const warn = document.createElement('p');
+    warn.id = id;
+    warn.className = 'notice notice--warn';
+    warn.textContent = text;
+    if (statsRoot.parentNode) statsRoot.parentNode.insertBefore(warn, statsRoot);
+  }
+
   const stats = [
     [summary.stats.desks, 'Desks loaded'],
     [summary.stats.evaluatedPairs, 'Candidate legs evaluated'],
@@ -763,6 +824,24 @@ async function runScan() {
   // origin alone, because several desks legitimately share one GitHub Pages origin.
   const visitedPeers = new Set();
   const fetched = [];
+  // desk_id is the engine's node identity: two manifests claiming one id would
+  // collide in every derived edge_id, so only the first one loaded wins.
+  const loadedDeskIds = new Set([state.manifest ? state.manifest.desk_id : deskId].filter(Boolean));
+
+  const acceptPeerManifest = (peer, data, note) => {
+    if (loadedDeskIds.has(data.desk_id)) {
+      addAudit({
+        time: new Date().toISOString(),
+        decision: 'Blocked',
+        decisionClass: 'blocked',
+        detail: `${peer.desk_id} — desk_id "${data.desk_id}" was already loaded from another manifest URL; duplicate identity ignored (${note}).`,
+      });
+      return false;
+    }
+    loadedDeskIds.add(data.desk_id);
+    fetched.push(data);
+    return true;
+  };
   let aborted = false;
 
   setStatus(demo ? 'Offline preview: using local fixtures — zero network requests.' : `Scanning ${peers.length} allowed desk(s), one consent card at a time…`);
@@ -828,13 +907,14 @@ async function runScan() {
         });
         continue;
       }
-      fetched.push(validated.data);
-      addAudit({
-        time: new Date().toISOString(),
-        decision: 'Allowed',
-        decisionClass: 'allowed',
-        detail: `${peer.desk_id} — offline fixture validated (zero network requests, 0 bytes).`,
-      });
+      if (acceptPeerManifest(peer, validated.data, 'offline fixture')) {
+        addAudit({
+          time: new Date().toISOString(),
+          decision: 'Allowed',
+          decisionClass: 'allowed',
+          detail: `${peer.desk_id} — offline fixture validated (zero network requests, 0 bytes).`,
+        });
+      }
       continue;
     }
 
@@ -863,24 +943,47 @@ async function runScan() {
       });
       continue;
     }
-    fetched.push(validated.data);
-    addAudit({
-      time: new Date().toISOString(),
-      decision: 'Allowed',
-      decisionClass: 'allowed',
-      detail: `${peer.desk_id} — HTTP ${result.status}, ${result.bytes} bytes, schema valid.`,
-    });
+    if (acceptPeerManifest(peer, validated.data, `${result.bytes} bytes`)) {
+      addAudit({
+        time: new Date().toISOString(),
+        decision: 'Allowed',
+        decisionClass: 'allowed',
+        detail: `${peer.desk_id} — HTTP ${result.status}, ${result.bytes} bytes, schema valid.`,
+      });
+    }
   }
 
   clear(document.getElementById('consent-area'));
-  state.scanning = false;
-  scanBtn.disabled = false;
 
   if (aborted && fetched.length === 0) {
+    state.scanning = false;
+    scanBtn.disabled = false;
     setStatus('Scan aborted before any peer was loaded.');
     return;
   }
-  analyze([state.manifest, ...fetched], demo);
+  // Analysis and rendering are part of the scan: state.scanning must not go false
+  // while results are still being produced, and it must never stay true if the render
+  // throws — otherwise the page is stuck on "Scanning…" with a disabled button.
+  const area = document.getElementById('consent-area');
+  try {
+    analyze([state.manifest, ...fetched], demo);
+  } catch (error) {
+    const message = error && error.message ? String(error.message) : 'unknown error';
+    clear(area);
+    const note = el('p', 'notice notice--danger', `Could not finish showing results: ${message}`);
+    note.id = 'scan-error-notice';
+    area.appendChild(note);
+    addAudit({
+      time: new Date().toISOString(),
+      decision: 'Error',
+      decisionClass: 'blocked',
+      detail: `Result rendering failed — ${message}. No data left this browser.`,
+    });
+    setStatus('Scan finished, but results could not be displayed.');
+  } finally {
+    state.scanning = false;
+    scanBtn.disabled = false;
+  }
 }
 
 function analyze(desks, demo) {
@@ -890,13 +993,14 @@ function analyze(desks, demo) {
     hostDeskId: deskId,
     localLimits,
     configMinOverlapMinutes: state.config.limits.min_overlap_minutes,
+    maxCandidateEdges: state.search.maxCandidateEdges,
   });
   const maxHops = effectiveMaxHops(state.config.limits.max_hops, desks);
   const ringsResult = findSwapRings(evaluation.validEdges, {
     minHops: 2,
     maxHops,
     maxRings: 25,
-    maxSteps: 200000,
+    maxSteps: state.search.maxSteps,
     evaluatedPairs: evaluation.stats.evaluatedPairs,
     rejectedEdges: evaluation.stats.rejectedEdges,
   });

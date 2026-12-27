@@ -195,6 +195,17 @@ export function buildRunSummary({ evaluation, ringsResult, hostDeskId, hostOffse
       rings: rings.length,
       twoWayExists: Boolean(ringsResult && ringsResult.twoWayExists),
       truncated: Boolean(ringsResult && ringsResult.stats.truncated),
+      truncationReason: (ringsResult && ringsResult.stats.truncationReason) || null,
+      edgeExaminations: ringsResult && Number.isFinite(ringsResult.stats.edgeExaminations)
+        ? ringsResult.stats.edgeExaminations
+        : 0,
+      distinctRingsTracked: ringsResult && Number.isFinite(ringsResult.stats.distinctRingsTracked)
+        ? ringsResult.stats.distinctRingsTracked
+        : 0,
+      candidateEdgesTruncated: Boolean(evaluation && evaluation.stats.candidateEdgesTruncated),
+      maxCandidateEdges: evaluation && Number.isFinite(evaluation.stats.maxCandidateEdges)
+        ? evaluation.stats.maxCandidateEdges
+        : 0,
     },
     rings,
     rejections: explainRejections(evaluation ? evaluation.edgeDiagnostics : []),

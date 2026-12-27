@@ -13,6 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  haversineKm,
   computeWindowOverlap,
   evaluateCandidateEdges,
   findSwapRings,
@@ -243,4 +244,350 @@ test('explainTradeoffs names the shortest-hop and largest-overlap picks', () => 
   const tradeoffs = explainTradeoffs(rings.rings, { hostDeskId: 'a' });
   assert.equal(typeof tradeoffs.summary, 'string');
   assert.ok(tradeoffs.picks.some((pick) => pick.kind === 'shortest') || rings.rings.length === 1, 'shortest-ring pick present');
+});
+
+/* ------------------------------------------------------------------ */
+/* Property-based invariants (seeded generator, no Math.random)         */
+/* ------------------------------------------------------------------ */
+
+/** Deterministic LCG so failures are reproducible from the seed. */
+function rng(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function pick(rand, items) {
+  return items[Math.floor(rand() * items.length) % items.length];
+}
+
+function buildUniverse(seed, deskCount, keyCount) {
+  const rand = rng(seed);
+  const keys = Array.from({ length: keyCount }, (_x, i) => `key-${i}`);
+  const desks = [];
+  for (let i = 0; i < deskCount; i += 1) {
+    const haves = [];
+    const wants = [];
+    // Layered by construction: desk i supplies keys[i % keyCount] and demands
+    // keys[(i + 1) % keyCount], so the candidate graph is a keyCount-partite cycle.
+    // This guarantees rings exist and lets the random parts (distance, condition,
+    // overlap, max_hops) do the rejecting.
+    haves.push({
+      item_id: `h-${i}-core`,
+      canonical_key: keys[i % keyCount],
+      title: `core have ${i}`,
+      item_type: 'physical',
+      condition_tier: 3,
+      condition_note: 'n',
+      quantity: 1,
+    });
+    wants.push({
+      want_id: `w-${i}-core`,
+      canonical_key: keys[(i + 1) % keyCount],
+      title: `core want ${i}`,
+      item_type: 'physical',
+      min_condition: 2,
+    });
+    for (let k = 0; k < 3; k += 1) {
+      if (rand() < 0.75) {
+        haves.push({
+          item_id: `h-${i}-${k}`,
+          canonical_key: pick(rand, keys),
+          title: `item ${i}-${k}`,
+          item_type: rand() < 0.2 ? 'time_slot' : 'physical',
+          condition_tier: 1 + Math.floor(rand() * 4),
+          condition_note: 'n',
+          quantity: 1,
+        });
+      }
+      if (rand() < 0.75) {
+        wants.push({
+          want_id: `w-${i}-${k}`,
+          canonical_key: pick(rand, keys),
+          title: `want ${i}-${k}`,
+          item_type: rand() < 0.2 ? 'time_slot' : 'physical',
+          min_condition: 1 + Math.floor(rand() * 4),
+        });
+      }
+    }
+    const windows = [];
+    for (let w = 0; w < 2; w += 1) {
+      const startHour = Math.floor(rand() * 20);
+      const duration = 2 + Math.floor(rand() * 4);
+      if (startHour + duration > 24) continue;
+      windows.push({
+        day: pick(rand, ['Mon', 'Wed', 'Fri', 'Sat', 'Sun']),
+        start: `${String(startHour).padStart(2, '0')}:00`,
+        end: `${String(startHour + duration).padStart(2, '0')}:00`,
+        utc_offset: pick(rand, ['+00:00', '+05:30', '-03:00', '+12:00', '-11:00']),
+      });
+    }
+    if (windows.length === 0) {
+      windows.push({ day: 'Sat', start: '10:00', end: '14:00', utc_offset: '+00:00' });
+    }
+    const jitter = (n) => Math.round(rand() * n) / 1000; // ~0-1 km spread
+    desks.push({
+      schema_version: '1.0',
+      desk_id: `d${String(i).padStart(2, '0')}`,
+      display_name: `Desk ${i}`,
+      updated_at: '2026-12-20T10:00:00Z',
+      zone: {
+        label: `zone ${i}`,
+        lat: 12 + jitter(40),
+        lon: 77 + jitter(40),
+        precision_note: 'test',
+      },
+      rules: {
+        max_distance_km: pick(rand, [1, 5, 50, 1000, 50, 1000]),
+        min_overlap_minutes: pick(rand, [15, 30, 60]),
+        max_hops: pick(rand, [2, 3, 4, 6, 4, 6]),
+        pickup_windows: windows,
+      },
+      haves,
+      wants,
+      peer_hints: [],
+    });
+  }
+  return desks;
+}
+
+function shuffledCopy(items, seed) {
+  const rand = rng(seed ^ 0x9e3779b9);
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+test('property: 200 seeded desk universes satisfy every engine invariant', () => {
+  let universeWithRings = 0;
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const desks = buildUniverse(seed, 4 + (seed % 5), 2 + (seed % 4));
+    const evaluation = evaluateCandidateEdges(desks, {
+      hostDeskId: desks[0].desk_id,
+      localLimits: limits(),
+      configMinOverlapMinutes: 30,
+    });
+    const rings = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 6, maxRings: 50, maxSteps: 200000 });
+
+    // --- edge-level invariants -------------------------------------------------
+    const ids = new Set();
+    for (const edge of evaluation.validEdges) {
+      assert.ok(!ids.has(edge.edge_id), `seed ${seed}: duplicate edge_id ${edge.edge_id}`);
+      ids.add(edge.edge_id);
+      assert.notEqual(edge.from_desk, edge.to_desk, 'no self loops');
+      const giver = desks.find((d) => d.desk_id === edge.from_desk);
+      const receiver = desks.find((d) => d.desk_id === edge.to_desk);
+      const have = giver.haves.find((h) => h.item_id === edge.item_id);
+      const want = receiver.wants.find((w) => w.want_id === edge.want_id);
+      assert.equal(have.canonical_key, want.canonical_key, 'valid edges match on key');
+      assert.equal(have.item_type, want.item_type, 'valid edges match on item_type');
+      assert.ok(have.condition_tier >= want.min_condition, 'condition satisfied');
+      assert.ok(edge.overlap_minutes >= 15, 'overlap present');
+      assert.ok(edge.distance_km >= 0 && Number.isFinite(edge.distance_km), 'finite distance');
+    }
+
+    // --- ring-level invariants -------------------------------------------------
+    const ringIds = new Set();
+    for (const ring of rings.rings) {
+      assert.ok(!ringIds.has(ring.ring_id), `seed ${seed}: duplicate ring_id`);
+      ringIds.add(ring.ring_id);
+      assert.equal(new Set(ring.desk_cycle).size, ring.desk_cycle.length, 'no repeated desk in a ring');
+      // Canonical rotation: the smallest desk id opens the cycle.
+      assert.equal(
+        ring.desk_cycle[0],
+        [...ring.desk_cycle].sort()[0],
+        `seed ${seed}: ring not rotated to its smallest desk`,
+      );
+      assert.equal(ring.edge_ids.length, ring.hop_count);
+      assert.equal(new Set(ring.edge_ids).size, ring.hop_count, 'edge ids unique inside a ring');
+      for (let i = 0; i < ring.edges.length; i += 1) {
+        const edge = ring.edges[i];
+        assert.ok(ids.has(edge.edge_id), 'every ring edge is a valid edge');
+        assert.equal(edge.from_desk, ring.desk_cycle[i], 'closed walk forward');
+        assert.equal(edge.to_desk, ring.desk_cycle[(i + 1) % ring.hop_count], 'closed walk wraps');
+      }
+    }
+    // twoWayExists is computed over every ring found, before maxRings ranking slices.
+    if (!rings.twoWayExists) {
+      assert.equal(rings.rings.some((ring) => ring.hop_count === 2), false, 'no 2-ring may appear when the flag is false');
+    }
+    assert.equal(rings.rings.length <= 50, true);
+    assert.equal(rings.stats.truncated, false, `seed ${seed}: unexpected truncation at 200k steps`);
+    if (rings.rings.length > 0) universeWithRings += 1;
+
+    // --- ranking invariants ----------------------------------------------------
+    for (let i = 1; i < rings.rings.length; i += 1) {
+      const a = rings.rings[i - 1];
+      const b = rings.rings[i];
+      const better =
+        a.hop_count < b.hop_count ||
+        (a.hop_count === b.hop_count && a.bottleneck_overlap_minutes > b.bottleneck_overlap_minutes) ||
+        (a.hop_count === b.hop_count &&
+          a.bottleneck_overlap_minutes === b.bottleneck_overlap_minutes &&
+          a.total_distance_km <= b.total_distance_km);
+      assert.ok(better, `seed ${seed}: ring order violates the documented ranking`);
+    }
+
+    // --- permutation invariance ------------------------------------------------
+    const again = findSwapRings(
+      evaluateCandidateEdges(shuffledCopy(desks, seed), {
+        hostDeskId: desks[0].desk_id,
+        localLimits: limits(),
+        configMinOverlapMinutes: 30,
+      }).validEdges,
+      { minHops: 2, maxHops: 6, maxRings: 50, maxSteps: 200000 },
+    );
+    assert.deepEqual(
+      again.rings.map((ring) => ring.ring_id),
+      rings.rings.map((ring) => ring.ring_id),
+      `seed ${seed}: shuffling desk order changed the canonical result`,
+    );
+  }
+  assert.ok(
+    universeWithRings > 100,
+    `generator too sparse to exercise ring invariants: ${universeWithRings}/200 universes had rings`,
+  );
+  console.log(`  (generator produced rings in ${universeWithRings}/200 universes)`);
+});
+
+test('property: pairwise window overlap is symmetric and bounded by both sides', () => {
+  const rand = rng(4242);
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const offsets = ['+00:00', '+05:30', '-03:00', '+12:00', '-11:00', '+14:00'];
+  for (let i = 0; i < 300; i += 1) {
+    const mk = () => {
+      const startHour = Math.floor(rand() * 24);
+      const duration = 1 + Math.floor(rand() * 6);
+      const end = Math.min(24, startHour + duration);
+      return [{ day: pick(rand, days), start: `${String(startHour).padStart(2, '0')}:00`, end: `${String(end).padStart(2, '0')}:00`, utc_offset: pick(rand, offsets) }];
+    };
+    const a = mk();
+    const b = mk();
+    const ab = computeWindowOverlap(a, b);
+    const ba = computeWindowOverlap(b, a);
+    assert.equal(ab.maxOverlapMinutes, ba.maxOverlapMinutes, `asymmetry at iteration ${i}`);
+    assert.ok(ab.maxOverlapMinutes >= 0 && ab.maxOverlapMinutes <= 24 * 60);
+    for (const overlap of ab.allOverlaps) assert.ok(overlap.duration > 0, 'no zero-length overlaps reported');
+  }
+});
+
+test('property: haversine is symmetric, zero on itself, and never negative', () => {
+  const rand = rng(777);
+  for (let i = 0; i < 200; i += 1) {
+    const lat1 = rand() * 180 - 90;
+    const lon1 = rand() * 360 - 180;
+    const lat2 = rand() * 180 - 90;
+    const lon2 = rand() * 360 - 180;
+    const d = haversineKm(lat1, lon1, lat2, lon2);
+    assert.ok(Number.isFinite(d) && d >= 0);
+    assert.ok(Math.abs(haversineKm(lat2, lon2, lat1, lon1) - d) < 1e-9, 'symmetric');
+    assert.ok(haversineKm(lat1, lon1, lat1, lon1) < 1e-9, 'self distance is zero');
+    assert.ok(d <= 20037.5, `distance ${d} exceeds half the earth circumference`);
+  }
+});
+
+test('scale: 12 desks at the schema maxima stay bounded and deterministic', () => {
+  const desks = [];
+  for (let i = 0; i < 12; i += 1) {
+    desks.push({
+      schema_version: '1.0',
+      desk_id: `scale-${String(i).padStart(2, '0')}`,
+      display_name: `Scale desk ${i}`,
+      updated_at: '2026-12-20T10:00:00Z',
+      zone: { label: 'zone', lat: i * 0.01, lon: 0, precision_note: 'test' },
+      rules: {
+        max_distance_km: 100,
+        min_overlap_minutes: 30,
+        max_hops: 6,
+        pickup_windows: [{ day: 'Sat', start: '08:00', end: '20:00', utc_offset: '+00:00' }],
+      },
+      haves: Array.from({ length: 25 }, (_x, k) => ({
+        item_id: `h-${i}-${k}`,
+        canonical_key: `k${k % 6}`,
+        title: `have ${k}`,
+        item_type: 'physical',
+        condition_tier: 3,
+        condition_note: 'n',
+        quantity: 1,
+      })),
+      wants: Array.from({ length: 25 }, (_x, k) => ({
+        want_id: `w-${i}-${k}`,
+        canonical_key: `k${(k + 3) % 6}`,
+        title: `want ${k}`,
+        item_type: 'physical',
+        min_condition: 2,
+      })),
+      peer_hints: [],
+    });
+  }
+  const started = process.hrtime.bigint();
+  const evaluation = evaluateCandidateEdges(desks, { hostDeskId: 'scale-00', localLimits: limits(), configMinOverlapMinutes: 30 });
+  const rings = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 6, maxRings: 25, maxSteps: 200000 });
+  const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+
+  assert.ok(elapsedMs < 5000, `worst-case scan took ${elapsedMs.toFixed(0)} ms`);
+  assert.equal(evaluation.stats.desksConsidered, 12);
+  assert.equal(evaluation.stats.candidateEdgesTruncated, false, 'the default 20000 ceiling was not hit');
+  assert.ok(evaluation.validEdges.length > 10000, `expected a dense graph, got ${evaluation.validEdges.length}`);
+  assert.equal(rings.rings.length, 25, 'maxRings honoured');
+  assert.equal(new Set(rings.rings.map((r) => r.ring_id)).size, rings.rings.length, 'ring ids unique under load');
+  const again = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 6, maxRings: 25, maxSteps: 200000 });
+  assert.deepEqual(again.rings.map((r) => r.ring_id), rings.rings.map((r) => r.ring_id), 'deterministic under load');
+
+  // The candidate-leg ceiling is enforced exactly and reported.
+  const capped = evaluateCandidateEdges(desks, {
+    hostDeskId: 'scale-00',
+    localLimits: limits(), // permissive: desk rules carry the limits here
+    configMinOverlapMinutes: 30,
+    maxCandidateEdges: 500,
+  });
+  assert.equal(capped.validEdges.length, 500, 'hard stop at the ceiling');
+  assert.equal(capped.stats.candidateEdgesTruncated, true);
+  assert.equal(capped.stats.maxCandidateEdges, 500);
+
+  // The step ceiling now bounds edge examinations, so work cannot explode.
+  const tight = findSwapRings(capped.validEdges, { minHops: 2, maxHops: 6, maxRings: 25, maxSteps: 200 });
+  assert.equal(tight.stats.truncated, true);
+  assert.equal(tight.stats.truncationReason, 'max_steps');
+  assert.ok(tight.stats.edgeExaminations <= 201, `budget leaked: ${tight.stats.edgeExaminations}`);
+  assert.ok(tight.rings.length <= 25);
+});
+
+test('dense multigraph hits the tracked-ring ceiling instead of exhausting memory', () => {
+  // 8 mutually adjacent desks with 3 parallel legs per ordered pair: the number of
+  // distinct ring identities is in the hundreds of thousands.
+  const edges = [];
+  for (let a = 0; a < 8; a += 1) {
+    for (let b = 0; b < 8; b += 1) {
+      if (a === b) continue;
+      for (let k = 0; k < 3; k += 1) {
+        edges.push({
+          edge_id: `d${a}->d${b}#i${k}#w${k}`,
+          from_desk: `d${a}`,
+          to_desk: `d${b}`,
+          item_id: `i${k}`,
+          want_id: `w${k}`,
+          canonical_key: `k${k}`,
+          distance_km: 1,
+          overlap_minutes: 60,
+        });
+      }
+    }
+  }
+  const started = process.hrtime.bigint();
+  const result = findSwapRings(edges, { minHops: 2, maxHops: 6, maxRings: 25, maxSteps: 500000 });
+  const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsedMs < 10000, `dense search took ${elapsedMs.toFixed(0)} ms`);
+  assert.ok(result.rings.length <= 25);
+  assert.ok(result.stats.distinctRingsTracked <= 5000, 'tracked rings stay bounded');
+  assert.ok(
+    result.stats.truncated === false || ['ring_cap', 'max_steps'].includes(result.stats.truncationReason),
+    'truncation reason is one of the two ceilings',
+  );
+  assert.ok(process.memoryUsage().heapUsed < 600 * 1048576, 'heap stayed bounded on a pathological graph');
 });
