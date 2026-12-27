@@ -166,6 +166,10 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   `document.head`, and the status line to ask for a provider key instead of pretending it is connected.
   Before that test, the harness was throwing inside the runtime's first import and `site.js` was catching
   it as designed — so every earlier assertion about "the mounted assistant" passed with nothing mounted;
+  It goes on to press send with no key configured and requires that nothing ran: the text stays in the
+  box, no turn indicator appears, and no invented answer shows up in the transcript (spec §4 wants a
+  missing key to stop with a clear setup error). Deleting that gate from the published runtime makes this
+  test fail, which is how it was checked that the assertions are not vacuous;
 - a desk published under a path prefix keeps every published path together: the manifest's
   `site.url`, the partner URLs in `links.json`, the `_headers` rules and the page's CSP (which names
   origins only — a CSP source with a path in it is invalid and would block the page's own frames);

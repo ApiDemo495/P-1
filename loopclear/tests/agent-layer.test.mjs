@@ -802,6 +802,21 @@ test('the vendored runtime boots into the assistant mount and renders the contro
     input.value = 'Can the arduino kit reach me?';
     await page.dom.flush(4);
     assert.equal(input.value, 'Can the arduino kit reach me?', 'the message box is not a real input');
+
+    // And with no key configured, sending must stop with a setup message, not invent an answer.
+    // Spec 4 is explicit that a missing key is a clear setup error; this is that path, executed.
+    const send = page.dom.document.getElementById('ns-send');
+    const transcript = page.dom.document.getElementById('ns-msgs');
+    assert.match(page.dom.dump(transcript), /AI provider key|connect an AI provider|API key/i,
+      'the empty assistant never says what it needs a key for');
+    send.click();
+    await page.dom.flush(30);
+    assert.equal(input.value, 'Can the arduino kit reach me?',
+      'the box was emptied, so a turn ran without a key');
+    assert.doesNotMatch(page.dom.dump(transcript), /desk-a -> desk-b|loopclear_desk_a->/,
+      'the assistant answered from nothing: no key, no model, and no refusal said so');
+    assert.equal(transcript.querySelector('.ns-turn-status'), null,
+      'a turn started even though no key or model is configured');
   } finally {
     console.error = original;
     setBannedWritePolicy([]);
