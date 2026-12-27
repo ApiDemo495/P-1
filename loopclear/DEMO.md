@@ -12,7 +12,9 @@ watch without sound.
 ## Before you press record
 
 1. Deploy. `agentic/sites.json` bases must be the live URLs (use
-   `node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"`
+   `node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"`,
+   then `bash scripts/submit-desk.sh` for the URL to submit and `npm run self-check` (with
+   `CHROME_PATH` set, if a browser exists) for the organizers' own verdict
    for a project Pages site), then commit the rebuilt `sites/`.
 2. `node conformance/check_site.mjs <live desk-a URL>` → expect FAIL=0. Fix anything it names before
    recording; the judges re-run this command.

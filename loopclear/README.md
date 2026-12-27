@@ -14,7 +14,7 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 141 tests)
+# 1. Run the automated suite (Node >= 20, zero dependencies, 143 tests)
 npm test                                   # engine, edge cases, runtime UI, agent layer
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
@@ -130,7 +130,7 @@ loopclear/
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (34)
-│   ├── agent-layer.test.mjs         the published agent networks, executed (28)
+│   ├── agent-layer.test.mjs         the published agent networks, executed (30)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 ├── agentic/                         the agent layer: vendored runtime, our templates and site
 │                                    actions, sites.json (network name + published base URL)
@@ -332,7 +332,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (141 tests, `npm test`)
+### Executed automatically (143 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |

@@ -148,6 +148,12 @@ class LCNode {
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
   get firstChild() { return this.childNodes[0] || null; }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get parentElement() {
+    // The runtime scrolls a row's container as it renders, and reads parentElement to find it. Browsers
+    // answer null when the parent is not an element, so that is what this says, not undefined.
+    const parent = this.parentNode;
+    return parent && parent.nodeType === 1 ? parent : null;
+  }
   appendChild(child) {
     if (!child) throw new Error('appendChild called with ' + child);
     if (child.parentNode) child.parentNode.removeChild(child);
@@ -328,6 +334,26 @@ class LCElement extends LCNode {
     }
     return this._dataset;
   }
+
+  /* ---- layout: this harness does not lay anything out, and says so with zeros ---- */
+  /*
+   * Reading undefined instead of a number would break any test that drives the interface, and inventing
+   * sizes would be worse: it would claim the page scrolled to a place that was never measured. Every
+   * metric is therefore 0 and scrollTop is a plain stored number. Layout, focus and visible scroll
+   * position stay a browser's job, which is said in AGENTIC.md rather than faked here.
+   */
+  get scrollHeight() { return 0; }
+  get scrollWidth() { return 0; }
+  get clientHeight() { return 0; }
+  get clientWidth() { return 0; }
+  get offsetHeight() { return 0; }
+  get offsetWidth() { return 0; }
+  get offsetTop() { return 0; }
+  get scrollTop() { return this._scrollTop || 0; }
+  set scrollTop(value) { this._scrollTop = Number(value) || 0; }
+  get scrollLeft() { return this._scrollLeft || 0; }
+  set scrollLeft(value) { this._scrollLeft = Number(value) || 0; }
+  getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
 
   /* ---- style is banned by the project rules; make that loud ---- */
   get style() {
@@ -672,6 +698,9 @@ export function createDom(options = {}) {
 
   const url = options.url || 'http://127.0.0.1:4101/index.html';
   const parsed = new URL(url);
+  // document.URL is what page code reads for the address it was loaded at; the desk pages ask
+  // window.location instead, so this only became necessary once the agent runtime was booted.
+  document.URL = url;
   const location = {
     href: url,
     origin: parsed.origin,

@@ -17,7 +17,8 @@ Everything here is for the entrant to review, correct and file. Placeholders are
 | Screenshots | List below; **[you] capture them** — this sandbox has no browser |
 | Otari account email + one problem faced, if used | **[you]** — see the candidates below |
 
-**Submit one desk's URL, not the repository root.** The root of `sites/` is a plain landing page with
+**Submit one desk's URL, not the repository root** — `bash scripts/submit-desk.sh` prints the URL the
+build publishes and checks it through the organizers' checker. The root of `sites/` is a plain landing page with
 no manifest of its own, on purpose: a root manifest would describe page state the root page does not
 have. Submit `https://<host>/<path>/desk-a/`.
 
@@ -70,7 +71,7 @@ three that cost real time in this conversion — none of them is about the model
 - [ ] `node conformance/check_site.mjs <live desk URL>` run with a real browser: FAIL=0, and the page
       results (`page.runs`, `page.model`, `page.grounded`, `page.asks`, `page.key`) recorded. This has
       **not** been run anywhere yet — no browser was available in the development sandbox.
-- [ ] `npm test` → 141 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm test` → 143 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
 - [ ] Decided which Pages shape you are publishing, and `_headers` written where Pages reads it: a
       project site published from the repository root does **not** read `loopclear/sites/_headers`.

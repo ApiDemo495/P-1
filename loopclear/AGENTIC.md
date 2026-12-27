@@ -35,13 +35,15 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 28 tests that execute the actions, dialogs and bridge
+node --test tests/agent-layer.test.mjs      # 30 tests: actions, dialogs, bridge, a
+#                                       whole model turn against a scripted provider
 npm run self-check                            # the organizers' conformance checker, per desk
 ```
 
 `npm run self-check` starts the local static server, finds a checkout of `agentic-web` (or take
 `--tool <path>`), runs the organizers' checker for every built desk, and fails on any FAIL. It uses a
-Chrome/Chromium binary for the page check when one is on `PATH`; with none it runs files and structure
+Chrome/Chromium binary for the page check when one is on `PATH` or `CHROME_PATH` points at it; with
+neither it runs files and structure
 and prints, rather than hiding, that the page half did not run. Two ways it could report a clean site
 it never looked at — a bad `--tool` falling back to another copy, and a run that produced no results —
 are each caught by a test. Node 22 or newer.
@@ -54,7 +56,22 @@ node conformance/check_site.mjs https://<your-host>/desk-a/    # the real gate, 
 
 Submit the URL of **one desk** (`/desk-a/`), not the repository root: the root is a plain landing
 page with no manifest of its own, by design, because a root manifest would point at page state that
-the root page does not have.
+the root page does not have. That URL is not a free choice either — it has to be the folder the
+manifest's own `site.url` names, so the build prints it:
+
+```bash
+bash scripts/submit-desk.sh                     # the desk URLs this build publishes
+bash scripts/submit-desk.sh <url>               # files and structure, through the organizers' checker
+bash scripts/submit-desk.sh <url> --chrome <absolute path to chrome>   # and the page half
+bash scripts/submit-desk.sh --chrome <absolute path to chrome>        # every desk, served on loopback
+```
+
+The wrapper reads each `site.url`, refuses a URL it does not publish, and calls the checker the way that
+checker actually works: `--chrome` for the binary, `--local-site` only for a loopback URL, and never
+together with `--files-only` (the checker rejects that pair). `--files-only` always exits non-zero,
+because it deliberately did not read the page, so the script decides on the reported checks instead of
+the status code — and a run that reported nothing is a failure, not a pass. A URL that is not published
+yet fails, and says so: nothing in a checkout can make an unpublished host answer.
 
 ## Retargeting the deployment
 
@@ -181,6 +198,19 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   box, no turn indicator appears, and no invented answer shows up in the transcript (spec §4 wants a
   missing key to stop with a clear setup error). Deleting that gate from the published runtime makes this
   test fail, which is how it was checked that the assertions are not vacuous;
+- **a complete model turn, against a scripted provider**: the runtime reads the published manifest,
+  imports the published `actions.module` by its https URL (a test-only resolve hook maps that origin onto
+  `sites/`, because `node --test` cannot import an https module), is sent the published tool list, answers
+  with a streamed `tool_calls` chunk, runs `website_get_desk_state` against the live page module, feeds the
+  page's own JSON back to the model, and closes with the provider's sentence — which arrives in the event
+  stream and in the trace as two real, non-mock model calls. Asserted on the way out: the tool list carries
+  this page's seven actions *and* both partner tools, `userRouter` is the visitor's router with `mock:
+  false`, every model request went to that one base URL, no `Authorization` header and no key appear in any
+  request to a desk origin, and the trace holds no key. That is spec §6 interop check 5 ("the peer never
+  gets the key") and the grounded-answer half of check 3, executed. What this test does **not** do is run a
+  partner's network: the partner leg is fetched and executed by the real-http tests above (a served folder,
+  a real socket, the manifest's CORS shape) and by the bridge tests, but a model turn that ends inside
+  another desk's network has not been executed anywhere, and a real provider has never been called;
 - a desk published under a path prefix keeps every published path together: the manifest's
   `site.url`, the partner URLs in `links.json`, the `_headers` rules and the page's CSP (which names
   origins only — a CSP source with a path in it is invalid and would block the page's own frames);
@@ -193,9 +223,12 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
 - The full page check (`check_site.mjs` without `--files-only`) needs a Chrome/Chromium binary, which
   no browser download in this sandbox can supply. What *is* now executed instead of assumed is the part
   that check mostly measures: the runtime boots, renders the chat box, the send button, the key field
-  and the settings panel, and asks for a key when there is none. What still needs a real browser is
-  layout, focus and the model exchange itself (`page.model`, `page.grounded`, `page.asks`). Run
-  `npm run self-check` where Chrome exists, and the deployed URL once it is live.
+  and the settings panel, and asks for a key when there is none; and a full tool loop against a
+  scripted provider, with the published actions and the visitor's router, has been executed. What a
+  browser still has to settle is rendering and interaction — layout, visible focus, the page's own
+  send button, `page.asks` for a genuinely cross-origin partner — plus whatever the checker decides
+  about the live page. Run `npm run self-check` where Chrome exists, and against the deployed URL
+  once it is live.
 - Real cross-origin behaviour: the sample desks are published under one GitHub Pages origin, so a
   partner call is same-origin in the demo and gets no consent card from the runtime (the page's own
   scan cards still do), which also means the checker's `page.asks` result cannot pass there. The build
@@ -204,10 +237,18 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   three-port dev server (`npm run dev`) does too, since a port is part of an origin.
 - CSS and layout at 360 px, 768 px and desktop widths inside the assistant panels; paper output of a
   printed slip; focus rings; the visual effect of `prefers-reduced-motion`.
-- A live model. The BYOK path is wired and its refusal without a key is the runtime's, but no call to
-  a provider has been made from this sandbox.
+- A live provider. A turn has been run against a scripted OpenAI-compatible endpoint — SSE in, tool
+  loop, grounded answer, key isolation — which exercises the runtime, the published network and
+  this page together. No request ever left this sandbox to a real provider, so a live provider's
+  error shapes, rate limits, and its acceptance of the model named in the manifest remain untested.
 - The item pool is three desks and three items, by design: the sample graph is small enough to check
   by hand. A real campus needs a canonical-key registry, which does not exist here.
+
+The harness grew exactly what the runtime needed and nothing more: `document.URL` (the published folder the
+page derives its asset paths from), `element.parentElement`, and `scrollTop` / `scrollHeight` /
+`getBoundingClientRect` — the last group deliberately reporting **zeros**, because this harness lays nothing
+out and inventing sizes would be worse than admitting it. That is also why layout stays on the not-verified
+list: a page can be proven to *work* here and still be wrong on a phone.
 
 One of the fixes that took was in our own code: `site.js` now takes the published folder from the page's
 address instead of from `import.meta.url`. In a browser those are the same folder, and only the page's

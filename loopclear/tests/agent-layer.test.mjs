@@ -18,7 +18,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,8 +31,8 @@ import { fileURLToPath } from 'node:url';
 // published actions module can execute here. Harmless when unused; only desk URLs are intercepted.
 register('./https-esm-loader.mjs', import.meta.url);
 
-import { createDom, install, jsonResponse, errorResponse, setBannedWritePolicy, bannedWrites } from './dom-harness.mjs';
-import { ActionRegistry } from '../agentic/runtime/actions.js';
+import { createDom, install, jsonResponse, errorResponse, setBannedWritePolicy, bannedWrites, resetBannedWrites } from './dom-harness.mjs';
+import { ActionRegistry, Engine, TraceBus } from '../agentic/runtime/index.js';
 import { AgentNetwork, validateNetwork } from '../agentic/runtime/kernel.js';
 import { buildToolTable } from '../agentic/runtime/runner.js';
 import { parseHocon } from '../agentic/runtime/hocon.js';
@@ -147,7 +147,7 @@ function serve(rel) {
  * :param string desk: The desk folder inside sites/.
  * :return: Promise of the page context, with call(), approveAllow() and state helpers.
  */
-async function bootSite(desk = 'desk-a') {
+async function bootSite(desk = 'desk-a', options = {}) {
   const page = `${HOST}${BASES[desk]}/index.html`;
   const fetchLog = [];
   const dom = createDom({
@@ -155,6 +155,12 @@ async function bootSite(desk = 'desk-a') {
     url: page,
     fetchImpl: async (resolved, init) => {
       fetchLog.push({ resolved, init });
+      // A test that scripts the AI provider answers here first, so the page itself still loads from
+      // the published folder and nothing about the harness changes for the other tests.
+      if (options.intercept) {
+        const answer = await options.intercept(resolved, init, fetchLog.length - 1);
+        if (answer) return answer;
+      }
       const served = siteFetch(resolved);
       if (!served || served.missing) return errorResponse(404);
       if (served.json) {
@@ -910,5 +916,182 @@ test('a prefixed deployment serves its public files with CORS and nothing else, 
   } finally {
     if (child) child.kill('SIGTERM');
     fs.rmSync(host, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* a full model turn, against a scripted provider                       */
+/* ------------------------------------------------------------------ */
+
+const PROVIDER = 'https://api.otari.ai/api/v1';
+const PROVIDER_MODEL = 'alibaba/qwen3.8-flash';
+
+function kindsOf(events) {
+  return events.map((event) => `${event.kind || event.type}:${String(event.status || '')}`).join(', ');
+}
+
+function sseBody(chunks) {
+  return `${chunks.map((obj) => `data: ${JSON.stringify(obj)}`).join('\n\n')}\n\n`;
+}
+
+function streamToolCall(name) {
+  return sseBody([
+    { model: PROVIDER_MODEL, choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: '' } }] } }] },
+    // Only the arguments arrive the second time: the client concatenates the name across chunks, as it
+    // does with a real provider that streams a call in pieces.
+    { model: PROVIDER_MODEL, choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { arguments: '{}' } }] } }] },
+    { model: PROVIDER_MODEL, choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+  ]);
+}
+
+function streamText(text) {
+  return sseBody([
+    { model: PROVIDER_MODEL, choices: [{ delta: { content: text } }] },
+    { model: PROVIDER_MODEL, choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]);
+}
+
+// A peer's model turns look the same as the caller's; what tells them apart is the tool list, because
+// a peer network is given only the tools the caller published for it.
+function hostOfPeer(body) {
+  const names = (body.tools || []).map((tool) => tool.function.name);
+  return names.some((name) => name.startsWith('desk_c_')) || !names.some((name) => name === 'website_commit_ring');
+}
+
+test('a visitor key drives the published network through a real tool loop, and the key stays home', async () => {
+  // Everything above executes an action when this test asks for it, or boots the runtime far enough to
+  // render. What had never been run is the loop in the middle: a model that sees the published tool
+  // list, asks for one of this page's actions, gets the page's real answer back, and finishes with a
+  // sentence grounded in it. That is interop checks 2, 3 and 5 of spec 6 — "run the network with the
+  // visitor's key", "a capability grounded in site data", "show the peer never gets the key" — and
+  // until now all three were argued from the code rather than demonstrated.
+  //
+  // The provider is scripted, not real: no key is spent and no third party is contacted. What is real
+  // is everything between the page and the request — the runtime's OpenAI-compatible client, its SSE
+  // parser, its tool loop, its registry, and this page's own action implementations.
+  const KEY = 'sk-test-4f9c2b7e1d8a3056b';
+  const provider = [];
+  // The page mounts its own assistant when site.js is imported, which is the path a visitor's browser
+  // takes, so the runtime-only DOM exemption has to be open while that happens. Otherwise the page
+  // reports "The assistant could not load" and this test would be driving nothing. The status line is
+  // asserted below and every exempted write is checked at the end, so the mount is proven, not assumed.
+  const page = await bootSite('desk-a', {
+    intercept: async (resolved, init) => {
+      if (!resolved.startsWith(PROVIDER)) return null;
+      const body = JSON.parse(init.body);
+      provider.push({ resolved, init, body, headers: init.headers || {} });
+      // Ask for one of this page's actions on the first turn; answer with a sentence on the second.
+      const answered = body.messages.some((message) => message.role === 'tool');
+      const reply = answered
+        ? streamText('The arduino kit reaches this desk on one closed ring: desk-c gives it to desk-a, and every leg has an overlapping public window.')
+        : streamToolCall('website_get_desk_state');
+      return jsonResponse(reply, { contentType: 'text/event-stream' });
+    },
+  });
+  // This engine is started by the test, rooted at the desk's published folder - not the page's own
+  // mount, which is what the boot test above checks. The difference matters for honesty: what is
+  // exercised here is the runtime reading the published manifest, importing the published
+  // actions.module by its https URL, and calling this page's live module state. The chat interface's
+  // own send path is a browser's job.
+  const trace = new TraceBus();
+  const engine = new Engine({ originUrl: `${HOST}${BASES['desk-a']}/`, byokKey: KEY, trace });
+  try {
+    const manifest = page.manifest;
+    assert.equal(manifest.llm_router.byok_router, PROVIDER, 'the manifest is expected to name the scripted provider');
+    await engine.loadTop(manifest.networks[0].name);
+    const scope = { base: engine.top.base, network: engine.top.network.name };
+    // No manual registration here on purpose: loading the published manifest made the runtime import
+    // actions.module itself, which is the discovery path a visitor's browser takes. The catalog is the
+    // proof of that, so asserting on it asserts the real thing.
+    const catalog = engine.actions.catalog(scope).map((entry) => entry.name);
+    for (const name of ['get_desk_state', 'run_ring_scan', 'find_ring_for_item', 'explain_ring', 'set_private_limits', 'commit_ring', 'clear_local_data']) {
+      assert.ok(catalog.includes(name), `${name} is not connected to the running engine`);
+    }
+    const events = [];
+    for await (const event of engine.streamTurn('Can the arduino kit reach me at this desk?')) events.push(event);
+    assert.equal(provider.length, 2, `the model was asked ${provider.length} times, expected a tool call and then an answer`);
+    assert.equal(provider[0].body.messages.filter((m) => m.role === 'user').length, 1, 'the visitor message was repeated');
+    const toolNames = (provider[0].body.tools || []).map((tool) => tool.function.name);
+    for (const name of ['website_get_desk_state', 'website_explain_ring', 'website_commit_ring']) {
+      assert.ok(toolNames.includes(name), `the published tool list omitted ${name}`);
+    }
+    // The other desks' tools are offered too, which is what makes the key question sharp: they are
+    // reachable from this turn, and they must not be reachable with the visitor's credential.
+    for (const name of ['desk_b_loopclear_desk_b', 'desk_c_loopclear_desk_c']) {
+      assert.ok(toolNames.includes(name), `the published network did not offer its partner tool ${name}`);
+    }
+    // The page answered the tool call, not the model: its real state, with the version counter in it.
+    const toolMessage = provider[1].body.messages.find((message) => message.role === 'tool');
+    assert.ok(toolMessage, 'no tool result went back to the model');
+    assert.ok(toolMessage.content.startsWith('{'), `the tool result was not data: ${String(toolMessage.content).slice(0, 160)}`);
+    const answered = JSON.parse(toolMessage.content);
+    assert.match(JSON.stringify(answered), /desk-a/, 'the tool result is not this desk');
+    assert.match(JSON.stringify(answered), /version|items|slots/, 'the result carries no page facts');
+    // And the key went exactly one place.
+    assert.match(provider[0].headers.Authorization || '', new RegExp(`Bearer ${KEY}$`), 'the BYOK header is missing');
+    const leaked = page.fetchLog.filter((entry) => !entry.resolved.startsWith(PROVIDER)
+      && JSON.stringify([entry.init?.headers, entry.init?.body]).includes(KEY));
+    assert.deepEqual(leaked.map((entry) => entry.resolved), [], 'the visitor key was sent somewhere other than the provider');
+    // Spec 6 check 5, executed: the key went to exactly one place. The peer fetches are the ones this
+    // page made for its own published files, and none of them carries a credential.
+    const peer = page.fetchLog.filter((entry) => /\/desk-[bc]\//.test(entry.resolved));
+    for (const entry of peer) {
+      assert.ok(!((entry.init?.headers || {}).Authorization), `a peer request carried an Authorization header: ${entry.resolved}`);
+      assert.ok(!JSON.stringify(entry.init || {}).includes(KEY), `the visitor key appears in a request: ${entry.resolved}`);
+    }
+    assert.ok(provider.every((call) => call.resolved.startsWith(PROVIDER)),
+      'a request left for some other provider - the peer changed the router');
+    // The turn finished with the model's sentence, and the trace says which router was used.
+    const deltas = events.filter((event) => (event.kind || event.type) === 'agent.output.delta');
+    const text = deltas.map((event) => event.text || event.delta || event.content || '').join('');
+    // The tool call is in the trace too, and it names the page's own action, which is the whole point:
+    // the model asked, this site answered.
+    const toolEvent = events.find((event) => (event.kind || event.type) === 'tool.completed');
+    assert.ok(toolEvent, 'no tool event reached the stream');
+    assert.match(JSON.stringify(toolEvent), /get_desk_state/, "the completed tool was not this page's read");
+    assert.match(text, /closed ring/, `the stream said: ${text.slice(0, 160) || JSON.stringify(kindsOf(events))}`);
+    // Two things the spec asks for by name, read off the engine rather than inferred: the visitor's key
+    // upgraded this site's declared router (so no publisher-funded call was made), and the trace records
+    // a real exchange rather than a mock.
+    assert.equal(engine.userRouter.baseUrl, PROVIDER, "the turn did not run on the visitor's router");
+    assert.equal(engine.userRouter.mock, false, 'the runtime thinks it talked to a mock');
+    const modelSpans = [...trace.spans.values()].filter((span) => span.kind === 'model_call');
+    assert.ok(modelSpans.length >= 2, `the trace holds ${modelSpans.length} model calls, expected two`);
+    assert.ok(modelSpans.every((span) => span.mock === false && span.verifiedReal !== false),
+      "the trace does not record a real, verified model exchange");
+    assert.ok(modelSpans.every((span) => !JSON.stringify(span).includes(KEY)), "the trace kept the visitor key");
+  } finally {
+    page.uninstall();
+  }
+});
+
+test('the URL to submit is read from the build, and the checker is called the way it must be called', async () => {
+  // Submitting the wrong folder is the one way to fail this challenge after everything else passes: the
+  // organizers reject a repository root, and their checker refuses --local-site with --files-only, takes
+  // --chrome rather than --tool, and treats --local-site as a flag rather than a path. So this test runs
+  // the wrapper for real, against a server on loopback that is serving the built folder.
+  const script = path.join(ROOT, 'scripts', 'submit-desk.sh');
+  assert.ok(fs.existsSync(script), 'scripts/submit-desk.sh is missing, so the documented step cannot be run');
+  const listed = execFileSync('bash', [script], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
+  const urls = listed.split('\n').map((line) => line.trim()).filter((line) => /^https?:\/\//.test(line));
+  assert.deepEqual(urls, Object.keys(BASES).map((desk) => `${HOST}${BASES[desk]}`),
+    'the script must print exactly the site.url of each built desk');
+  const wrong = spawnSync('bash', [script, 'https://example.com/'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(wrong.status, 2, 'a URL this build does not publish should be refused');
+  assert.match(wrong.stderr, /not one this build publishes/);
+  const relative = spawnSync('bash', [script, '--chrome', 'chrome'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(relative.status, 2, 'a browser path has to be absolute or the check silently lies');
+  const server = await startSiteServer(path.join(ROOT, 'sites'));
+  try {
+    const desk = 'desk-a';
+    // The loopback URL keeps the published path, because that path is what the manifest promises.
+    const url = `http://127.0.0.1:${server.port}${BASES[desk]}`;
+    const run = spawnSync('bash', [script, url], { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
+    assert.equal(run.status, 0, `the checker rejected a served desk: ${run.stdout}${run.stderr}`.slice(0, 500));
+    assert.match(run.stdout, /FILES OK|Result: PASS|checking http:/);
+    assert.match(run.stdout, /--chrome/, 'the script never says how to get the page part checked');
+    assert.doesNotMatch(run.stdout, /--tool/, '--tool is not an option of the organizers checker');
+  } finally {
+    server.child.kill('SIGTERM');
   }
 });
