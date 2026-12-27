@@ -16,6 +16,8 @@ loopclear/
 │   ├── templates/          the skill's templates, kept as upstream wrote them
 │   ├── src/                OURS: site actions, assistant mount, bridge reads, templates
 │   └── sites.json          one entry per desk: network name, label, published base URL
+├── DEMO.md             the under-two-minute demo script (own voice, no third-party marks)
+├── SUBMISSION.md       entry checklist: what is done, what a human must still check
 ├── sites/                  the published agentified sites (built; committed, so Pages needs no build)
 │   ├── desk-a/ … desk-c/   index.html, agent-manifest.json, <network>.hocon, <network>.network.json,
 │   │                       links.json, site-actions.js, site.js, assistant.css, bridge/, runtime/,
@@ -30,20 +32,51 @@ loopclear/
 
 ```bash
 node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skill's network checks
+node scripts/build-agentic.mjs \
+  --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 23 tests that execute the actions, dialogs and bridge
+node --test tests/agent-layer.test.mjs      # 26 tests that execute the actions, dialogs and bridge
+npm run self-check                            # the organizers' conformance checker, per desk
 ```
 
-Self-check with the organizers' own tool (Node 22+, and a Chrome/Chromium binary for the page check):
+`npm run self-check` starts the local static server, finds a checkout of `agentic-web` (or take
+`--tool <path>`), runs the organizers' checker for every built desk, and fails on any FAIL. It uses a
+Chrome/Chromium binary for the page check when one is on `PATH`; with none it runs files and structure
+and prints, rather than hiding, that the page half did not run. Two ways it could report a clean site
+it never looked at — a bad `--tool` falling back to another copy, and a run that produced no results —
+are each caught by a test. Node 22 or newer.
 
 ```bash
-node conformance/check_site.mjs https://<your-host>/desk-a/            # the real gate
-node conformance/check_site.mjs http://localhost:8080/desk-a/ --local-site --scripted-only
+npm run self-check                                # every desk in sites/
+npm run self-check -- --tool /path/to/agentic-web/conformance
+node conformance/check_site.mjs https://<your-host>/desk-a/    # the real gate, once deployed
 ```
 
 Submit the URL of **one desk** (`/desk-a/`), not the repository root: the root is a plain landing
 page with no manifest of its own, by design, because a root manifest would point at page state that
 the root page does not have.
+
+## Retargeting the deployment
+
+`agentic/sites.json` holds one `base` per desk — where that desk page is really served, origin plus
+path, no trailing slash. Everything public is derived from it: the manifest's `site.url`, the network
+URL in `links.json`, the front agent's partner tools, `link_labels`, the page CSP's peer origins, and
+the paths in `sites/_headers`. Change the **host** and the build refuses to run, because each desk's
+own `desk.config.json` allowlist would then disagree with the published network — update
+`allowed_peers[].origin` in the three configs too, and nothing else. Change only the **path** (a
+project Pages site serves under `/<repo>/`) and one flag is enough:
+
+```bash
+node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"
+```
+
+Use `--out <dir>` to build somewhere other than `sites/` when you want to look at the result first.
+
+Two files still name the placeholder host and are **not** rewritten, because neither is fetched:
+`shared-ui/demo-fixtures.js` (the Offline Preview data, which the page refuses to send anywhere) and
+`agentic/runtime-checksums.json`'s `source` line. Fix the first by hand if you want the sample legs to
+read true on camera; `node scripts/runtime-checksums.mjs` is a claim about upstream provenance, not a
+URL your site uses.
 
 ## What each requirement is
 
@@ -127,6 +160,12 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   and produces the same `LC-xxxx-xxxx` reference as the button;
 - the bridge answers published facts with no commitments and no private limits, computes rings with
   this desk's own engine, and fails closed when a peer does not answer;
+- the mounted assistant offers the four slots the runtime renders into, and the shipped runtime still
+  defines the controls the organizers' page check drives (`#ns-input`, `#ns-send`, `#ns-key`,
+  `#ns-apply`) — so the check has something to type into;
+- a desk published under a path prefix keeps every published path together: the manifest's
+  `site.url`, the partner URLs in `links.json`, the `_headers` rules and the page's CSP (which names
+  origins only — a CSP source with a path in it is invalid and would block the page's own frames);
 - no published file contains a key or an unfilled placeholder; `sites/` on disk equals what the build
   produces; and `agentic/runtime`, `agentic/scripts` and `agentic/templates` each still match the
   checksums recorded when they were vendored, so the demo runs the organizers' own code.
@@ -138,9 +177,10 @@ Verified by `tests/agent-layer.test.mjs`, executed rather than asserted from tex
   `page.key` have not been executed. Run it once after deploying; it is one command.
 - Real cross-origin behaviour: the sample desks are published under one GitHub Pages origin, so a
   partner call is same-origin in the demo and gets no consent card from the runtime (the page's own
-  scan cards still do). Deploying any desk to a second host — a different `<user>.github.io`, a
-  Netlify or Cloudflare Pages site — exercises that boundary for real. The local three-port dev
-  server (`npm run dev`) does too, since a port is part of an origin.
+  scan cards still do), which also means the checker's `page.asks` result cannot pass there. The build
+  says so on every run — look for the `NOTE:` line. Deploying any desk to a second host — a different
+  `<user>.github.io`, a Netlify or Cloudflare Pages site — exercises that boundary for real. The local
+  three-port dev server (`npm run dev`) does too, since a port is part of an origin.
 - CSS and layout at 360 px, 768 px and desktop widths inside the assistant panels; paper output of a
   printed slip; focus rings; the visual effect of `prefers-reduced-motion`.
 - A live model. The BYOK path is wired and its refusal without a key is the runtime's, but no call to

@@ -14,6 +14,7 @@
     "sync": "node scripts/sync-vendor.mjs",
     "sync:dev": "node scripts/sync-vendor.mjs --dev",
     "build:agentic": "node scripts/build-agentic.mjs --check",
+    "self-check": "node scripts/self-check.mjs",
     "checksums": "node scripts/runtime-checksums.mjs",
     "serve:sites": "node scripts/serve-agentic.mjs --port 8080"
   }

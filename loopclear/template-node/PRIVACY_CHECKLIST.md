@@ -77,8 +77,15 @@ and run them, so the rules above apply to them too. `loopclear/sites/` is built 
       read-only functions, so the visitor sees the real leg table before anything is written.
 - [ ] The bridge answers a peer that fails to respond with a refusal, never with a partial answer that
       looks complete.
+- [ ] If the desk is served under a path (a project Pages site is: `https://<user>.github.io/<repo>/…`),
+      rebuild with `--base-url` so the `_headers` rules carry that path. A rule written for `/desk-a/…`
+      never matches, and every partner read then fails as a CORS error that looks like a broken peer.
+- [ ] If all your desks share one host, note that a partner call is same-origin: no consent card from
+      the runtime appears, and the self-check's `page.asks` result cannot pass. The build prints a
+      `NOTE:` about this. Put one desk on a second host to test the boundary you are claiming.
 - [ ] Run `node conformance/check_site.mjs <your url>` — the organizers' self-check, the same one the
-      judges run.
+      judges run. Without a browser it only checks files and structure, so run it somewhere with Chrome
+      before you submit, not only in a sandbox.
 
 ## 6. Publish
 

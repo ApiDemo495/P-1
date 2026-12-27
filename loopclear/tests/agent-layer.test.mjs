@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -283,12 +284,23 @@ test('no published file holds a key, and none still holds a template hole', () =
 
 test('GitHub Pages is told to publish exactly the three public files cross-origin', () => {
   const headers = fs.readFileSync(path.join(SITES, '_headers'), 'utf8');
+  const rules = new Set(headers.split('\n').filter((line) => line.startsWith('/')).map((line) => line.trim()));
   for (const desk of Object.keys(BASES)) {
     const network = readJson(path.join('sites', desk, 'agent-manifest.json')).networks[0].name;
+    // Rules are keyed by the published path, so a desk served under /<repo>/loopclear/sites/desk-a/
+    // gets rules that match where it is actually served, not a bare /desk-a/ that never matches.
+    const manifest = readJson(path.join('sites', desk, 'agent-manifest.json'));
+    const published = new URL(manifest.site.url).pathname.replace(/\/$/, '');
+    assert.ok(published.endsWith(`/${desk}`), `${desk}: ${manifest.site.url} is not served from the desk folder`);
     for (const file of ['agent-manifest.json', 'links.json', `${network}.network.json`]) {
-      assert.ok(headers.includes(`/${desk}/${file}\n  Access-Control-Allow-Origin: *`), `${desk}/${file} has no CORS rule`);
+      const rule = `${published}/${file}`;
+      assert.ok(rules.has(rule), `${desk}/${file} has no CORS rule at ${rule}`);
+      assert.ok(headers.includes(`${rule}\n  Access-Control-Allow-Origin: *`), `${rule} opens no cross-origin read`);
     }
   }
+  // Exactly nine rules: three files, three desks. Anything broader is a mistake, and the action
+  // bridge is same-origin so it needs none.
+  assert.equal(rules.size, 9, 'a header rule beyond the three public files per desk opens too much');
   // The action bridge is same-origin, and no rule may open the whole tree.
   assert.ok(!/^\/\*$/m.test(headers), 'a wildcard header rule would publish every file cross-origin');
 });
@@ -650,5 +662,96 @@ test("every module, stylesheet and script the built page loads exists in the pub
       assert.ok(target.pathname.includes(`/${desk}/`) || Object.keys(BASES).some((name) => target.pathname.startsWith(BASES[name])),
         `${desk}: partner URL ${url} does not look like a desk folder`);
     }
+  }
+});
+
+test("a desk published under a path prefix stays consistent, headers included", () => {
+  // GitHub Pages for a project repository serves the site under /<repo>/, so the published path is
+  // not the folder name. A CORS rule written as /desk-a/... never matches there, and every partner
+  // read fails with an error that looks like a broken peer instead of a missing rule. Build once
+  // with a prefix into a scratch folder and check that every published path moved together.
+  const prefix = '/a-project-repo/loopclear/sites';
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'loopclear-sites-'));
+  try {
+    execFileSync(process.execPath, [
+      path.join(ROOT, 'scripts', 'build-agentic.mjs'),
+      '--out', out,
+      '--base-url', `https://loopclear.github.io${prefix}/{desk}`,
+      'desk-a',
+    ], { encoding: 'utf8', cwd: ROOT });
+    const headers = fs.readFileSync(path.join(out, '_headers'), 'utf8');
+    const network = readJson(path.join('sites', 'desk-a', 'agent-manifest.json')).networks[0].name;
+    for (const file of ['agent-manifest.json', 'links.json', `${network}.network.json`]) {
+      assert.ok(headers.includes(`${prefix}/desk-a/${file}\n`), `no CORS rule at ${prefix}/desk-a/${file}`);
+      assert.ok(!headers.includes(`\n/desk-a/${file}\n`), `the unprefixed rule for ${file} is still there`);
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(out, 'desk-a', 'agent-manifest.json'), 'utf8'));
+    assert.equal(manifest.site.url, `https://loopclear.github.io${prefix}/desk-a`,
+      'the manifest says where the desk is really served');
+    const links = JSON.parse(fs.readFileSync(path.join(out, 'desk-a', 'links.json'), 'utf8'));
+    for (const url of Object.values(links.networks[manifest.networks[0].name])) {
+      assert.ok(url.startsWith(`https://loopclear.github.io${prefix}/desk-`), `${url} lost the prefix`);
+      assert.ok(url.split('/').pop().startsWith('loopclear_desk_'), `${url} does not end in a network name`);
+    }
+    // The CSP is written in origins, so a prefix must not leak into it: 'https://host/path' is not a
+    // valid CSP source and a page whose CSP fails to parse blocks its own partner frames.
+    const csp = /Content-Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(out, 'desk-a', 'index.html'), 'utf8'))[1];
+    for (const part of csp.split(';')) {
+      for (const source of part.trim().split(/\s+/).slice(1)) {
+        assert.ok(!source.includes('/', 8) || source === 'data:', `${source} is not a CSP origin`);
+      }
+    }
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('the mounted assistant exposes the layout the organizers\' page check drives', () => {
+  // check_site.mjs types a message and presses send without touching your code. It finds those
+  // controls either by data-agent-check marks or by the reference runtime's layout (#ns-input,
+  // #ns-send, #ns-key, #ns-apply). The runtime builds that layout only inside the slots the page
+  // offers, so a missing slot means the checker reports page.runs as a failure with no chat at all.
+  const slots = ['header', 'chat', 'agents', 'settings'];
+  for (const desk of Object.keys(BASES)) {
+    const html = fs.readFileSync(path.join(SITES, desk, 'index.html'), 'utf8');
+    for (const slot of slots) {
+      assert.ok(html.includes(`data-ns-slot="${slot}"`), `${desk}: no ${slot} slot for the runtime to render into`);
+    }
+    const ui = fs.readFileSync(path.join(SITES, desk, 'runtime', 'ui.js'), 'utf8');
+    for (const id of ['ns-input', 'ns-send', 'ns-key', 'ns-apply', 'ns-inputbar', 'ns-consent']) {
+      assert.ok(ui.includes(id), `${desk}: the shipped runtime no longer defines ${id}, so the page check cannot drive it`);
+    }
+    // And the module the page boots is the one that renders it, not a stale copy elsewhere.
+    assert.match(html, /src="\.\/site\.js"/, `${desk}: the page does not load the assistant module`);
+  }
+});
+
+test('the one-command self-check fails loudly instead of reporting a clean site it never checked', () => {
+  // npm run self-check is what a person runs before believing the site conforms. Two ways it can lie:
+  // a bad --tool silently falling back to some other copy, and a checker run that reports nothing
+  // counting as zero failures. Both are asserted here against a scratch folder.
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loopclear-checker-'));
+  try {
+    const missing = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'self-check.mjs'), '--tool', empty],
+      { encoding: 'utf8', cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.fail(`an empty --tool folder should not succeed, got: ${missing.slice(0, 120)}`);
+  } catch (error) {
+    assert.equal(error.status, 2, `a missing checker must exit 2, not ${error.status}`);
+    assert.match(`${error.stdout}${error.stderr}`, /No check_site.mjs/, 'it should say what it could not find');
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+  // Against a stub that exits without results, the run is reported as failed, not as 3/3 clean.
+  const stub = fs.mkdtempSync(path.join(os.tmpdir(), 'loopclear-stub-'));
+  try {
+    fs.writeFileSync(path.join(stub, 'check_site.mjs'), 'process.exit(0);\n');
+    const run = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'self-check.mjs'), '--tool', stub],
+      { encoding: 'utf8', cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.fail(`a checker that reported nothing should fail, got: ${run.slice(0, 200)}`);
+  } catch (error) {
+    assert.equal(error.status, 1, `no results must exit 1, not ${error.status}`);
+    assert.match(`${error.stdout}${error.stderr}`, /NO RESULTS/);
+  } finally {
+    fs.rmSync(stub, { recursive: true, force: true });
   }
 });

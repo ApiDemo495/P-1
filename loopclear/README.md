@@ -14,7 +14,7 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 136 tests)
+# 1. Run the automated suite (Node >= 20, zero dependencies, 139 tests)
 npm test                                   # engine, edge cases, runtime UI, agent layer
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
@@ -34,7 +34,13 @@ node scripts/dev-server.mjs                # or: npm run dev
 # 5. Build and serve the agent layer (each desk as an agent site)
 npm run build:agentic                      # regenerate sites/ + run the network checks
 npm run serve:sites -- --port 8080         # serve sites/ with the Pages headers
+npm run self-check                           # the organizers' conformance checker, per desk
 #   http://localhost:8080/desk-a/  ->  the same page with an agent assistant mounted
+
+# 6. Publish it somewhere real: tell the build where each desk will be served
+node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"
+#    (it moves the manifest site.url, the partner URLs and the _headers rules together, so a
+#     path-prefixed Pages site still serves its public files cross-origin)
 ```
 
 `npm run check` runs sync + tests. `npm run sync:dev` writes the local-harness CSP into
@@ -116,13 +122,14 @@ loopclear/
 │   ├── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
 │   ├── build-agentic.mjs     publishes each desk's agent site into sites/ (templates + HOCON)
 │   ├── serve-agentic.mjs     serves sites/ with the same headers GitHub Pages will send
-│   └── runtime-checksums.mjs records the hash of every vendored upstream file
+│   ├── runtime-checksums.mjs records the hash of every vendored upstream file
+│   └── self-check.mjs        runs the organizers' conformance checker against sites/
 ├── tests/
 │   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (59)
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (34)
-│   ├── agent-layer.test.mjs         the published agent networks, executed (23)
+│   ├── agent-layer.test.mjs         the published agent networks, executed (26)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 ├── agentic/                         the agent layer: vendored runtime, our templates and site
 │                                    actions, sites.json (network name + published base URL)
@@ -130,6 +137,10 @@ loopclear/
 │                                    HOCON network, links.json, assistant mount and action bridge
 └── README.md
 ```
+
+`AGENTIC.md` explains the agent layer and its verified / not-verified split; `DEMO.md` is the
+two-minute demo script and `SUBMISSION.md` the entry checklist, both for the Open Agentic Web
+Challenge.
 
 The `sites/` tree is generated from the desk folders; the desk folders remain the source of truth
 for the visitor's page. `npm run build:agentic` regenerates it and refuses to finish if anything is
@@ -320,7 +331,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (136 tests, `npm test`)
+### Executed automatically (139 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
@@ -367,7 +378,8 @@ caller is and is not given.
 6. **CSP enforcement.** DevTools console: attempt `fetch('https://example.com')` from the
    page and confirm the browser blocks it (the stub cannot emulate enforcement).
 7. **The organizers' page check.** `node conformance/check_site.mjs <url>` needs a Chrome/Chromium
-   binary, which the sandbox here does not have. The file and structure checks pass (`--files-only`:
+   binary, which the sandbox here does not have (browser downloads are not reachable), so this is
+   the one gate that has never been executed for this project. The file and structure checks pass (`--files-only`:
    21 PASS, 0 FAIL per desk); `page.runs`, `page.model`, `page.grounded`, `page.asks` and `page.key`
    have never been executed. This is the one command to run before submitting. See AGENTIC.md.
 8. **Non-secure-context serving.** Open the node over `http://<LAN-IP>:4101/` and confirm the
