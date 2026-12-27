@@ -70,10 +70,12 @@ three that cost real time in this conversion — none of them is about the model
 - [ ] `node conformance/check_site.mjs <live desk URL>` run with a real browser: FAIL=0, and the page
       results (`page.runs`, `page.model`, `page.grounded`, `page.asks`, `page.key`) recorded. This has
       **not** been run anywhere yet — no browser was available in the development sandbox.
-- [ ] `npm test` → 140 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm test` → 141 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
-- [ ] `_headers` verified on the live host (`curl -I`), and one deliberate cross-origin read from a
-      non-partner origin confirmed blocked.
+- [ ] Decided which Pages shape you are publishing, and `_headers` written where Pages reads it: a
+      project site published from the repository root does **not** read `loopclear/sites/_headers`.
+      Verified on the live host with `curl -I` for one public file (header present) and one private
+      file (header absent).
 - [ ] Layout at 360 px, 768 px and desktop; keyboard-only walk-through; printed slip on paper.
 - [ ] YouTube video public, under 2:00, your own voice, tested in an incognito window.
 - [ ] Repository README, `AGENTIC.md` (design + limits) and this file reviewed for claims you do not

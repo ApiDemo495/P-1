@@ -130,6 +130,9 @@ class AgenticBuilder {
         site.base = options.baseUrl.replace('{desk}', desk).replace(/\/$/, '');
       }
     }
+    // GitHub Pages reads _headers from the root of the folder it publishes, so a prefixed deploy
+    // needs the same rules written there as well as next to the desks.
+    this.headersTo = options.headersTo || '';
     this.buildScript = path.join(AGENTIC, 'scripts', 'build_network.mjs');
     if (!fs.existsSync(this.buildScript)) {
       throw new Error(`Missing ${path.relative(ROOT, this.buildScript)}. Copy the agentify-website skill's scripts/ into agentic/.`);
@@ -411,8 +414,39 @@ class AgenticBuilder {
     const built = wanted.map((desk) => this.build(desk));
     fs.writeFileSync(path.join(this.outDir, 'index.html'), this.landing());
     fs.writeFileSync(path.join(this.outDir, '_headers'), this.headers(built));
+    if (this.headersTo) {
+      fs.mkdirSync(this.headersTo, { recursive: true });
+      fs.writeFileSync(path.join(this.headersTo, '_headers'), this.headers(built));
+    }
     this.reportOrigins();
+    this.reportHeadersPlacement();
     return built;
+  }
+
+  /**
+   * Say where the CORS rules have to live, because a prefixed deploy is easy to get wrong.
+   *
+   * Pages applies the _headers file at the root of the published folder. Two shapes work, and the
+   * difference is invisible until every partner read fails: publish sites/ itself as the Pages folder
+   * (URLs https://<user>.github.io/<repo>/desk-a/, rules in sites/_headers), or publish the repository
+   * root (URLs .../loopclear/sites/desk-a/, and the rules must ALSO be at the repository root, where
+   * nothing reads a copy buried a folder down).
+   *
+   * :return: undefined.
+   */
+  reportHeadersPlacement() {
+    const paths = Object.values(this.config.sites).map((site) => new URL(site.base).pathname);
+    const bare = paths.every((pathname) => /^\/desk-[^/]+$/.test(pathname));
+    if (bare) {
+      process.stdout.write('NOTE: each desk is published at the top of the site, so sites/_headers is the file '
+        + 'GitHub Pages reads. Publish loopclear/sites/ as the Pages folder for that to hold.\n');
+      return;
+    }
+    if (this.headersTo) return;
+    process.stdout.write(`NOTE: the desks are published under a path (${paths[0]}), which means Pages is serving `
+      + 'a folder ABOVE sites/ - so the CORS rules must be at that folder\'s root too. Re-run with '
+      + '--headers-to <that folder> (e.g. the repository root) or the public files will be served without '
+      + 'Access-Control-Allow-Origin and every partner call will fail as CORS.\n');
   }
 
   /**
@@ -526,8 +560,8 @@ function flagValue(name) {
   const i = argv.indexOf(name);
   return i >= 0 && argv[i + 1] ? argv[i + 1] : '';
 }
-const options = { out: flagValue('--out'), baseUrl: flagValue('--base-url') };
-const skip = new Set(['--out', '--base-url']);
+const options = { out: flagValue('--out'), baseUrl: flagValue('--base-url'), headersTo: flagValue('--headers-to') };
+const skip = new Set(['--out', '--base-url', '--headers-to']);
 const only = argv.filter((arg, i) => !arg.startsWith('--') && !skip.has(argv[i - 1]));
 const builder = new AgenticBuilder(check, options);
 const built = builder.run(only);

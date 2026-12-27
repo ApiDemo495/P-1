@@ -13,7 +13,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.join(path.dirname(HERE), 'sites');
+const ARGS = process.argv.slice(2);
+
+/**
+ * Read a "--name value" flag.
+ *
+ * :param string name: The flag, with its dashes.
+ * :return: The value, or an empty string when absent.
+ */
+function flagValue(name) {
+  const i = ARGS.indexOf(name);
+  return i >= 0 && ARGS[i + 1] ? ARGS[i + 1] : '';
+}
+
+// --root serves a different folder, which is how a prefixed deployment gets tested for real. Pages
+// publishing the repository root answers https://<user>.github.io/<repo>/loopclear/sites/desk-a/, and
+// the _headers that applies there is the one at the root of what is published - not the copy beside
+// the desks, which nothing reads once a folder sits above it.
+const ROOT = path.resolve(flagValue('--root') || path.join(path.dirname(HERE), 'sites'));
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -90,7 +107,7 @@ const server = http.createServer((req, res) => {
   res.end(body);
 });
 
-const port = Number(process.argv.indexOf('--port') > -1 ? process.argv[process.argv.indexOf('--port') + 1] : 8080);
+const port = Number(flagValue('--port') || 8080);
 server.listen(port, '0.0.0.0', () => {
   console.log(`Serving ${ROOT} on http://localhost:${port} with ${RULES.length} header rules`);
 });

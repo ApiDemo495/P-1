@@ -35,7 +35,7 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 27 tests that execute the actions, dialogs and bridge
+node --test tests/agent-layer.test.mjs      # 28 tests that execute the actions, dialogs and bridge
 npm run self-check                            # the organizers' conformance checker, per desk
 ```
 
@@ -67,8 +67,19 @@ own `desk.config.json` allowlist would then disagree with the published network 
 project Pages site serves under `/<repo>/`) and one flag is enough:
 
 ```bash
-node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"
+# Shape 1 - publish loopclear/sites/ itself as the Pages folder (URLs .../<repo>/desk-a/):
+node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/{desk}"
+
+# Shape 2 - publish the repository root (URLs .../<repo>/loopclear/sites/desk-a/), and tell the build
+# where Pages reads its header file, because nothing reads a _headers buried below the publish root:
+node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}" \
+  --headers-to .
 ```
+
+The build prints a `NOTE:` naming the shape it thinks you are in, and refuses to stay quiet about
+shape 2 without `--headers-to`. `scripts/serve-agentic.mjs --root <dir>` serves either shape locally,
+and a test runs shape 2 over real http to confirm the manifest arrives with
+`Access-Control-Allow-Origin: *` while `site-actions.js` does not.
 
 Use `--out <dir>` to build somewhere other than `sites/` when you want to look at the result first.
 

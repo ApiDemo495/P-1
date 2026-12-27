@@ -14,7 +14,7 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 140 tests)
+# 1. Run the automated suite (Node >= 20, zero dependencies, 141 tests)
 npm test                                   # engine, edge cases, runtime UI, agent layer
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
@@ -38,9 +38,10 @@ npm run self-check                           # the organizers' conformance check
 #   http://localhost:8080/desk-a/  ->  the same page with an agent assistant mounted
 
 # 6. Publish it somewhere real: tell the build where each desk will be served
-node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"
-#    (it moves the manifest site.url, the partner URLs and the _headers rules together, so a
-#     path-prefixed Pages site still serves its public files cross-origin)
+node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}" \
+  --headers-to .
+#    (it moves the manifest site.url, the partner URLs and the _headers rules together, and writes the
+#     header file where Pages will read it — the build prints a NOTE for whichever shape you publish)
 ```
 
 `npm run check` runs sync + tests. `npm run sync:dev` writes the local-harness CSP into
@@ -129,7 +130,7 @@ loopclear/
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (34)
-│   ├── agent-layer.test.mjs         the published agent networks, executed (27)
+│   ├── agent-layer.test.mjs         the published agent networks, executed (28)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 ├── agentic/                         the agent layer: vendored runtime, our templates and site
 │                                    actions, sites.json (network name + published base URL)
@@ -331,7 +332,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (140 tests, `npm test`)
+### Executed automatically (141 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |

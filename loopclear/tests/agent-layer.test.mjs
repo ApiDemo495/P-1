@@ -18,7 +18,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,6 +41,59 @@ import { safeName } from '../agentic/runtime/runner.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITES = path.join(ROOT, 'sites');
 const HOST = 'https://loopclear.github.io';
+
+// The published page tests install a harness that replaces the global fetch with a recorded spy, and
+// they leave it installed, because a booted page is meant to be offline. Any test here that must reach
+// a REAL socket has to hold the original function; otherwise it is talking to the spy and every local
+// server looks like a 404 from nowhere.
+const REAL_FETCH = globalThis.fetch;
+
+/**
+ * Start scripts/serve-agentic.mjs on a port this test can trust.
+ *
+ * An ephemeral port from the OS is not good enough here: something else in this sandbox answers on
+ * high ports with an empty 404, so the request would never reach the server under test. Instead the
+ * server is started and then PROBED for its own signature - a 404 whose body names the path it could
+ * not find - before the port is accepted. If the probe does not answer like our server, the next port
+ * is tried, and the test fails with a clear message rather than a misleading 404.
+ *
+ * :param string hostDir: The folder to serve as the site root.
+ * :return: Promise of {port, child}.
+ */
+async function startSiteServer(hostDir) {
+  const tried = [];
+  for (let port = 8310; port < 8320; port += 1) {
+    const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'serve-agentic.mjs'), '--root', hostDir, '--port', String(port)],
+      { cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore'] });
+    let signature = '';
+    try {
+      await waitUntil(async () => {
+        try {
+          const probe = await REAL_FETCH(`http://127.0.0.1:${port}/definitely-not-a-file.txt`);
+          signature = await probe.text();
+          return signature.includes('Not found:');
+        } catch {
+          return false;
+        }
+      }, 3000, '');
+    } catch {
+      child.kill('SIGTERM');
+      tried.push(`${port} (${signature.slice(0, 24) || 'no answer'})`);
+      continue;
+    }
+    return { port, child };
+  }
+  throw new Error(`No usable local port between 8310 and 8319: ${tried.join(', ')}`);
+}
+
+async function waitUntil(test, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await test()) return;
+    await new Promise((done) => setTimeout(done, 60));
+  }
+  throw new Error(message);
+}
 // The built page is served from its own folder, so the desk's published base is that path.
 const BASES = { 'desk-a': '/desk-a', 'desk-b': '/desk-b', 'desk-c': '/desk-c' };
 
@@ -821,5 +874,41 @@ test('the vendored runtime boots into the assistant mount and renders the contro
     console.error = original;
     setBannedWritePolicy([]);
     page.uninstall();
+  }
+});
+
+test('a prefixed deployment serves its public files with CORS and nothing else, over real http', async () => {
+  // The assertion above only compares text in _headers. This one runs the thing: build under a path
+  // prefix, write the Pages header file at the root that would publish it, serve that root, and read
+  // two URLs. A rule written for /desk-a/ matches nothing here, which is exactly how a prefixed deploy
+  // fails in production - with a CORS error that reads like a broken peer.
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'loopclear-host-'));
+  const prefix = '/loopclear/sites';
+  let child = null;
+  try {
+    execFileSync(process.execPath, [
+      path.join(ROOT, 'scripts', 'build-agentic.mjs'),
+      '--out', path.join(host, 'loopclear', 'sites'),
+      '--base-url', `https://loopclear.github.io${prefix}/{desk}`,
+      '--headers-to', host,
+      'desk-a',
+    ], { encoding: 'utf8', cwd: ROOT });
+    assert.ok(fs.existsSync(path.join(host, '_headers')), 'the header file was not written at the publish root');
+    const served = await startSiteServer(host);
+    const PORT = served.port;
+    child = served.child;
+    const manifestUrl = `http://127.0.0.1:${PORT}${prefix}/desk-a/agent-manifest.json`;
+    const open = await REAL_FETCH(manifestUrl);
+    assert.equal(open.status, 200, `${manifestUrl} -> ${open.status} (server on port ${PORT})`);
+    assert.equal(open.headers.get('access-control-allow-origin'), '*',
+      'another desk\'s browser cannot read the manifest at its published path');
+    assert.equal(open.headers.get('cache-control'), 'no-store', 'a stale manifest would publish an old allowlist');
+    const closed = await REAL_FETCH(`http://127.0.0.1:${PORT}${prefix}/desk-a/site-actions.js`);
+    assert.equal(closed.status, 200, 'the file exists; it is simply not opened cross-origin');
+    assert.equal(closed.headers.get('access-control-allow-origin'), null,
+      'an action module is not a public file and must not be readable cross-origin');
+  } finally {
+    if (child) child.kill('SIGTERM');
+    fs.rmSync(host, { recursive: true, force: true });
   }
 });

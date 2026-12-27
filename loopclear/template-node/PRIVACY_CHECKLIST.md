@@ -80,6 +80,10 @@ and run them, so the rules above apply to them too. `loopclear/sites/` is built 
 - [ ] If the desk is served under a path (a project Pages site is: `https://<user>.github.io/<repo>/…`),
       rebuild with `--base-url` so the `_headers` rules carry that path. A rule written for `/desk-a/…`
       never matches, and every partner read then fails as a CORS error that looks like a broken peer.
+- [ ] Know which shape you are publishing. GitHub Pages applies `_headers` at the root of the folder it
+      publishes: if you publish `loopclear/sites/` itself, the rules in `sites/_headers` apply; if you
+      publish the repository root, they must also be at the repository root (`--headers-to .`), or the
+      public files come back with no CORS header at all and every partner call looks like a broken peer.
 - [ ] If all your desks share one host, note that a partner call is same-origin: no consent card from
       the runtime appears, and the self-check's `page.asks` result cannot pass. The build prints a
       `NOTE:` about this. Put one desk on a second host to test the boundary you are claiming.
