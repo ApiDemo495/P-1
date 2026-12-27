@@ -993,3 +993,23 @@ test('validatePrivateLimits: every field optional, null means "no override"', ()
   const bad = validatePrivateLimits({ private_min_condition_tier: 9 });
   assert.equal(bad.ok, false);
 });
+
+test('every engine/ and shared-ui/ file is vendored into every node', () => {
+  const expected = [];
+  for (const dir of ['engine', 'shared-ui']) {
+    for (const entry of fs.readdirSync(path.join(ROOT, dir))) {
+      const full = path.join(ROOT, dir, entry);
+      if (fs.statSync(full).isFile() && /\.(js|css)$/.test(entry)) expected.push(`${dir}/${entry}`);
+    }
+  }
+  assert.ok(expected.length >= 8, `found ${expected.length} source files to vendor`);
+  const missingFromList = expected.filter((file) => !VENDOR_FILES.includes(file));
+  assert.deepEqual(missingFromList, [], `add to VENDOR_FILES in scripts/sync-vendor.mjs: ${missingFromList.join(', ')}`);
+  const extra = VENDOR_FILES.filter((file) => !expected.includes(file));
+  assert.deepEqual(extra, [], `VENDOR_FILES references sources that do not exist: ${extra.join(', ')}`);
+  for (const desk of DESKS) {
+    for (const file of expected) {
+      assert.ok(fs.existsSync(path.join(ROOT, desk, 'vendor', file)), `${desk}/vendor/${file} is missing`);
+    }
+  }
+});

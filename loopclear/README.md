@@ -14,8 +14,8 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 82 tests)
-npm test                                   # all three suites
+# 1. Run the automated suite (Node >= 20, zero dependencies, 83 tests)
+npm test                                   # all three suites (83 tests)
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
 
@@ -109,7 +109,7 @@ loopclear/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
 │   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
 ├── tests/
-│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (49)
+│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (50)
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound (11)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (22)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
@@ -272,7 +272,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (82 tests, `npm test`)
+### Executed automatically (83 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
@@ -280,7 +280,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 | Window math | `24:00` end, cross-midnight and week-boundary intervals, overlap produced purely by UTC-offset conversion (`+14:00`, `-00:30`), interval split preserving duration, host-offset display strings |
 | Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, non-JSON payloads, optional-by-null private limits |
 | Hardened fetch | `application/json` required (no `.json` fallback), incremental byte cap aborting mid-stream, allowlist rejection **before** `fetch` is called |
-| CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness (both verified to fail on deliberate drift) |
+| CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness, and that every `engine/`+`shared-ui/` file is in `VENDOR_FILES` and present in all four nodes (guards verified to fail on deliberate drift) |
 | Runtime UI | Boots the real `desk-a/index.html` in a DOM stub: same-origin-only load, one-consent-card-at-a-time, honest metadata disclosure text, exact `RequestInit` on every peer fetch, Skip/Abort paths, offline peer + HTML reply + mismatched `desk_id` + oversized body + timeout clamp, results/stats/diagnostics text, keyboard-focusable SVG nodes, reduced-motion, commitment modal gating (`COMMIT`, two boxes, focus trap, Escape), slip reference format, re-commit guard, print root, demo isolation into `:demo-commitments`, storage namespacing between two desks on one origin |
 
 The DOM harness deliberately **throws** on `innerHTML`, `insertAdjacentHTML`,
