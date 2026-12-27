@@ -28,6 +28,7 @@ import {
   createSlipElement,
   loadCommitments,
   clearCommitments,
+  findCommitmentByRing,
 } from './commit-slip.js';
 import { getDemoManifest, getDemoConfig } from './demo-fixtures.js';
 
@@ -265,8 +266,11 @@ function persistPrivateLimits(data, mode) {
     /* ignore */
   }
   target.setItem(limitsKey(), json);
+  // The storage-mode flag itself must not leak into localStorage before the
+  // visitor opts in: session mode keeps the whole footprint in sessionStorage.
   try {
-    window.localStorage.setItem(limitsModeKey(), mode);
+    if (mode === 'local') window.localStorage.setItem(limitsModeKey(), 'local');
+    else window.localStorage.removeItem(limitsModeKey());
   } catch {
     /* ignore */
   }
@@ -561,6 +565,7 @@ function renderResults(summary, ringsResult, evaluation, demo) {
     if (ring.desk_cycle.includes(deskId)) head.appendChild(el('span', 'badge badge--verified', 'Involves your desk'));
     if (demo) head.appendChild(el('span', 'badge badge--demo', 'Demo data'));
     card.appendChild(head);
+    card.setAttribute('data-ring-id', ring.ring_id);
 
     const kv = el('dl', 'kv');
     kv.appendChild(el('dt', null, 'Bottleneck overlap'));
@@ -600,6 +605,7 @@ function renderResults(summary, ringsResult, evaluation, demo) {
 
     const commitBtn = el('button', 'btn--primary', 'Prepare Commitment Slip (commit_swap_leg)');
     commitBtn.type = 'button';
+    commitBtn.setAttribute('data-ring-id', ring.ring_id);
     commitBtn.addEventListener('click', () => {
       openCommitModal({
         ring,
@@ -645,6 +651,8 @@ function renderResults(summary, ringsResult, evaluation, demo) {
     diagnosticsRoot.appendChild(box);
   }
 
+  refreshCommitStateOnRings();
+
   const status = document.getElementById('scan-status');
   status.textContent = `Scan complete: ${summary.stats.validEdges} valid leg(s), ${summary.stats.rings} closed ring(s), ${summary.stats.rejectedEdges} rejected leg(s).`;
 }
@@ -654,30 +662,36 @@ function renderResults(summary, ringsResult, evaluation, demo) {
 /* ------------------------------------------------------------------ */
 
 function renderCommitment(record) {
-  const list = document.getElementById('commitments-list');
-  const card = el('article', 'commitment');
-  const head = el('div', 'row spread');
-  head.appendChild(el('span', 'commitment__ref', record.slip_ref));
-  if (record.demo) head.appendChild(el('span', 'badge badge--demo', 'Demo – not a real swap'));
-  else head.appendChild(el('span', 'badge badge--committed', 'Local commitment'));
-  card.appendChild(head);
-  card.appendChild(el('p', 'small muted', `${record.ring.desk_cycle_display} · ${record.ring.hop_count} legs · created ${record.committed_at}`));
-
-  const printBtn = el('button', 'btn--ghost', 'Print meetup slip');
-  printBtn.type = 'button';
-  printBtn.addEventListener('click', () => {
-    const printRoot = document.getElementById('slip-print-root');
-    clear(printRoot);
-    printRoot.appendChild(createSlipElement(record));
-    window.print();
-  });
-  card.appendChild(printBtn);
-
-  list.insertBefore(card, list.firstChild);
-
+  // Rebuild the whole list so the "no slips yet" placeholder can never linger
+  // next to a freshly created card, then restate the ring cards' commit buttons
+  // and prime the print root with the new slip.
+  renderCommitments();
+  refreshCommitStateOnRings();
   const printRoot = document.getElementById('slip-print-root');
   clear(printRoot);
   printRoot.appendChild(createSlipElement(record));
+}
+
+function refreshCommitStateOnRings() {
+  const ringsRoot = document.getElementById('rings');
+  if (!ringsRoot) return;
+  for (const card of ringsRoot.querySelectorAll('.ring-card')) {
+    const button = card.querySelectorAll('button').find((b) => /commit_swap_leg/.test(b.textContent));
+    if (!button || button.disabled) continue;
+    const ringId = button.getAttribute('data-ring-id');
+    const existing = ringId ? findCommitmentByRing(deskId, ringId, state.demo) : null;
+    if (existing) {
+      button.disabled = true;
+      button.textContent = `Already recorded locally as ${existing.slip_ref}`;
+      button.setAttribute('aria-disabled', 'true');
+      const head = card.querySelector('.ring-card__head');
+      if (head && !head.querySelector('[data-committed-badge]')) {
+        const badge = el('span', 'badge badge--committed', 'Committed Slip');
+        badge.setAttribute('data-committed-badge', '1');
+        head.appendChild(badge);
+      }
+    }
+  }
 }
 
 function renderCommitments() {

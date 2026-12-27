@@ -194,8 +194,19 @@ export function loadCommitments(deskId, demo = false) {
   }
 }
 
+/**
+ * Find an existing local record for the same canonical ring. The slip nonce makes
+ * every reference code unique, so ring_id (the rotated edge_id sequence) is the
+ * only stable identity to guard re-commits with.
+ */
+export function findCommitmentByRing(deskId, ringId, demo = false) {
+  return loadCommitments(deskId, demo).find((item) => item.ring && item.ring.ring_id === ringId) || null;
+}
+
 export function saveCommitment(deskId, record, demo = false) {
   const list = loadCommitments(deskId, demo);
+  const existing = list.find((item) => item.ring && record.ring && item.ring.ring_id === record.ring.ring_id);
+  if (existing) return list; // refuse an accidental re-commit of the same ring
   if (!list.some((item) => item.slip_ref === record.slip_ref)) {
     list.push(record);
   }
@@ -366,6 +377,16 @@ export function openCommitModal({ ring, desksById = {}, hostDeskId, hostOffsetMi
 
   confirmBtn.addEventListener('click', async () => {
     if (confirmBtn.disabled) return;
+    // Guard: the same canonical ring is already recorded in this browser's log.
+    const existing = findCommitmentByRing(hostDeskId, ring.ring_id, demo);
+    if (existing) {
+      status.textContent =
+        `This ring is already recorded locally as slip ${existing.slip_ref}. ` +
+        'Use "Clear Local Data" before recording it again.';
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Record Local Commitment';
+      return;
+    }
     confirmBtn.disabled = true;
     confirmBtn.textContent = 'Recording…';
     try {

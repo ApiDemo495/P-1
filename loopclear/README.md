@@ -14,8 +14,10 @@ Every desk is plain HTML + CSS + vanilla ES modules + JSON.
 ```bash
 cd loopclear
 
-# 1. Run the automated suite (Node >= 20, zero dependencies)
-node --test tests/cycle-clear.test.mjs     # or: npm test
+# 1. Run the automated suite (Node >= 20, zero dependencies, 82 tests)
+npm test                                   # all three suites
+npm run test:engine                        # pure engine + validator only (fast)
+npm run test:browser                       # runtime UI suite
 
 # 2. Make every desk self-contained and regenerate each CSP from its config
 node scripts/sync-vendor.mjs               # or: npm run sync
@@ -106,7 +108,11 @@ loopclear/
 ├── scripts/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
 │   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
-├── tests/cycle-clear.test.mjs   `node --test` suite (48 tests)
+├── tests/
+│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (49)
+│   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound (11)
+│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (22)
+│   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 └── README.md
 ```
 
@@ -266,9 +272,42 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-See the project report for the exact commands run and their output. In short: the
-automated suite (`node --test tests/cycle-clear.test.mjs`, 48 tests) passes, covering the
-engine, the validator, CSP/vendor/staleness guards, DOM-hygiene source scans, and the
-hardened fetch path with an injected transport. Browser rendering, printing, keyboard
-navigation, and a live GitHub Pages deployment are **not** verified by automation — manual
-steps for each are listed in the report and in `PRIVACY_CHECKLIST.md`.
+### Executed automatically (82 tests, `npm test`)
+
+| Area | What is actually run |
+| --- | --- |
+| Engine | Demo dataset (0 two-way, 1 canonical ring, `desk-a ⇢ desk-c` rejected on `condition_tier` only), 4-way discovery + rotation dedupe, ring identity by `edge_id` sequence, ranking order, `maxRings` applied **after** ranking, `maxSteps` → `truncated: true`, self-loops, distance/overlap/condition precedence, host-only private limits, whole-ring blocks/exclusions, `time_slot` items, `effectiveMaxHops` clamp, shuffle-invariance |
+| Window math | `24:00` end, cross-midnight and week-boundary intervals, overlap produced purely by UTC-offset conversion (`+14:00`, `-00:30`), interval split preserving duration, host-offset display strings |
+| Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, non-JSON payloads, optional-by-null private limits |
+| Hardened fetch | `application/json` required (no `.json` fallback), incremental byte cap aborting mid-stream, allowlist rejection **before** `fetch` is called |
+| CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness (both verified to fail on deliberate drift) |
+| Runtime UI | Boots the real `desk-a/index.html` in a DOM stub: same-origin-only load, one-consent-card-at-a-time, honest metadata disclosure text, exact `RequestInit` on every peer fetch, Skip/Abort paths, offline peer + HTML reply + mismatched `desk_id` + oversized body + timeout clamp, results/stats/diagnostics text, keyboard-focusable SVG nodes, reduced-motion, commitment modal gating (`COMMIT`, two boxes, focus trap, Escape), slip reference format, re-commit guard, print root, demo isolation into `:demo-commitments`, storage namespacing between two desks on one origin |
+
+The DOM harness deliberately **throws** on `innerHTML`, `insertAdjacentHTML`,
+`style` attributes and `.style` writes, and on `getElementById` for an id the page
+does not define — so those guarantees are enforced while the code runs, not just
+grep-checked. A self-check test proves the guards and the `[style]` selector are
+live, so the zero counts are not vacuous.
+
+### Not verified by automation — check manually
+
+1. **Real browser rendering.** `npm run dev`, open `http://127.0.0.1:4101/`, and look
+   at the layout at 360 px, 768 px and desktop width.
+2. **Printing.** After recording a slip, use the browser print dialog: expect one page,
+   no buttons/nav, visible check-off boxes.
+3. **Keyboard navigation.** Tab through consent cards → graph nodes → limits form →
+   modal; verify visible focus rings and Escape behaviour.
+4. **`prefers-reduced-motion`.** Enable it in DevTools emulation; the ring should snap
+   without the stroke trace.
+5. **Live GitHub Pages deployment.** Push three desks, set real origins, and re-run the
+   scan across genuinely different origins.
+6. **CSP enforcement.** DevTools console: attempt `fetch('https://example.com')` from the
+   page and confirm the browser blocks it (the stub cannot emulate enforcement).
+
+### Known limits
+
+* The DOM harness is a stub, not a browser: no layout, no CSS cascade, no real network.
+* GitHub Pages caches aggressively; `Cache-Control` cannot be set on Pages, so a peer may
+  serve a stale manifest for several minutes after you edit it.
+* `<meta>` CSP cannot carry HTTP-only directives (`frame-ancestors`, `Report-To`), and a
+  strict CSP delivered by `<meta>` cannot send violation reports to a collector.

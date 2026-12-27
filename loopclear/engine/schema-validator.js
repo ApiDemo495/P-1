@@ -741,19 +741,21 @@ export function validatePrivateLimits(raw) {
     excluded_canonical_keys: [],
   };
 
-  if (src.private_max_distance_km !== undefined) {
+  // Every private limit is optional (§5.3): an explicit null (empty form field)
+  // means "no override", never "missing required field".
+  if (src.private_max_distance_km !== undefined && src.private_max_distance_km !== null) {
     const v = finiteNumber(ctx, src, 'private_max_distance_km', '$.private_max_distance_km', { min: 0.1, max: 100 });
     if (v !== null) out.private_max_distance_km = v;
   }
-  if (src.private_min_condition_tier !== undefined) {
+  if (src.private_min_condition_tier !== undefined && src.private_min_condition_tier !== null) {
     const v = integer(ctx, src, 'private_min_condition_tier', '$.private_min_condition_tier', { min: 1, max: 4 });
     if (v !== null) out.private_min_condition_tier = v;
   }
-  if (src.private_min_overlap_minutes !== undefined) {
+  if (src.private_min_overlap_minutes !== undefined && src.private_min_overlap_minutes !== null) {
     const v = finiteNumber(ctx, src, 'private_min_overlap_minutes', '$.private_min_overlap_minutes', { min: 15, max: 240 });
     if (v !== null) out.private_min_overlap_minutes = v;
   }
-  if (src.blocked_desk_ids !== undefined) {
+  if (src.blocked_desk_ids !== undefined && src.blocked_desk_ids !== null) {
     if (!Array.isArray(src.blocked_desk_ids)) {
       error(ctx, '$.blocked_desk_ids', 'type', 'blocked_desk_ids must be an array.');
     } else if (src.blocked_desk_ids.length > 12) {
@@ -765,7 +767,7 @@ export function validatePrivateLimits(raw) {
       }
     }
   }
-  if (src.excluded_canonical_keys !== undefined) {
+  if (src.excluded_canonical_keys !== undefined && src.excluded_canonical_keys !== null) {
     if (!Array.isArray(src.excluded_canonical_keys)) {
       error(ctx, '$.excluded_canonical_keys', 'type', 'excluded_canonical_keys must be an array.');
     } else if (src.excluded_canonical_keys.length > 25) {

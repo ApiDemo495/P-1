@@ -972,3 +972,24 @@ test('proxy-derived peer origins pass production origin validation (https)', asy
   const disk = readDeskConfig('desk-a');
   assert.ok(disk.allowed_peers.every((peer) => peer.origin.startsWith('https://')));
 });
+
+test('validatePrivateLimits: every field optional, null means "no override"', () => {
+  const empty = validatePrivateLimits({
+    private_max_distance_km: null,
+    private_min_condition_tier: null,
+    private_min_overlap_minutes: null,
+    blocked_desk_ids: [],
+    excluded_canonical_keys: [],
+  });
+  assert.equal(empty.ok, true, empty.errors.map((e) => e.message).join('; '));
+  assert.equal(empty.data.private_max_distance_km, null);
+  assert.equal(empty.data.private_min_condition_tier, null);
+  assert.equal(empty.data.private_min_overlap_minutes, null);
+
+  const partial = validatePrivateLimits({ private_max_distance_km: 2.5 });
+  assert.equal(partial.ok, true, partial.errors.map((e) => e.message).join('; '));
+  assert.equal(partial.data.private_max_distance_km, 2.5);
+
+  const bad = validatePrivateLimits({ private_min_condition_tier: 9 });
+  assert.equal(bad.ok, false);
+});

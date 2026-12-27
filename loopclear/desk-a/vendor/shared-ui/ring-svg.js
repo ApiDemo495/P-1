@@ -167,7 +167,7 @@ export function renderRingGraph(container, opts = {}) {
       kind === 'ring' && selectedRing
         ? selectedRing.edges.findIndex((e) => e.edge_id === edge.edge_id)
         : -1;
-    if (ringIndex > 0) path.classList.add(`trace-${Math.min(ringIndex, 5)}`);
+    if (ringIndex > 0 && !reduceMotion) path.classList.add(`trace-${Math.min(ringIndex, 5)}`);
 
     const label = createSvgElement('text', {
       x: (0.25 * sx + 0.5 * cxp + 0.25 * ex).toFixed(2),
@@ -205,7 +205,7 @@ export function renderRingGraph(container, opts = {}) {
     const ringIndex = ringDeskOrder.indexOf(deskId);
     if (ringIndex >= 0) {
       node.classList.add('ring-node');
-      if (ringIndex > 0) node.classList.add(`trace-${Math.min(ringIndex, 5)}`);
+      if (ringIndex > 0 && !reduceMotion) node.classList.add(`trace-${Math.min(ringIndex, 5)}`);
     }
     node.appendChild(createSvgElement('circle', { cx: pos.x.toFixed(2), cy: pos.y.toFixed(2), r: '30', class: 'node-circle' }));
     const name = createSvgElement('text', { x: pos.x.toFixed(2), y: (pos.y + 48).toFixed(2), class: 'node-label' });
