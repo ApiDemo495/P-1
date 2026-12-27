@@ -68,9 +68,15 @@ three that cost real time in this conversion — none of them is about the model
 ## Before you submit — human checks
 
 - [ ] `agentic/sites.json` holds the real deployed URLs, and `sites/` was rebuilt and committed.
-- [ ] `node conformance/check_site.mjs <live desk URL>` run with a real browser: FAIL=0, and the page
-      results (`page.runs`, `page.model`, `page.grounded`, `page.asks`, `page.key`) recorded. This has
-      **not** been run anywhere yet — no browser was available in the development sandbox.
+- [ ] `node conformance/check_site.mjs <live desk URL> --chrome <path>` run with a real browser: FAIL=0,
+      and the page results (`page.runs`, `page.model`, `page.grounded`, `page.asks`, `page.key`) recorded.
+      This has **not** been run anywhere yet — no browser was available in the development sandbox, and the
+      Pages host is unreachable from it. `bash scripts/submit-desk.sh` prints the URL to check and refuses
+      any other; `npm run self-check` uses `CHROME_PATH` (or a Chrome on `PATH`) for the page half.
+- [ ] Know which of those two results comes from a live provider: the tool loop itself is executed by
+      `npm test` against a scripted OpenAI-compatible endpoint (SSE in, this page's action run, grounded
+      answer out, key confined to the one router), so what a browser adds is a real provider's answer and
+      the rendering around it. See the not-verified list in `AGENTIC.md`.
 - [ ] `npm test` → 143 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
 - [ ] Decided which Pages shape you are publishing, and `_headers` written where Pages reads it: a
