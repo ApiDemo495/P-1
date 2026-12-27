@@ -73,6 +73,20 @@ async function boot(options = {}) {
       if (options.mutateConfig && peerDesk === desk) options.mutateConfig(config);
       return jsonResponse(config);
     }
+    if (u.pathname === '/manifest.json' && !DESKS[hostPort] && options.hostManifestAt) {
+      return jsonResponse(structuredClone(readJson(options.hostManifestAt, 'manifest.json')));
+    }
+    // Serve a desk manifest from an arbitrary host+path: models two nodes living in
+    // ONE GitHub repository (same origin, different repo-prefixed manifest_path).
+    if (options.extraManifests) {
+      const route = `${u.host}${u.pathname}`;
+      const served = options.extraManifests[route];
+      if (served) {
+        const clone = structuredClone(readJson(served, 'manifest.json'));
+        if (options.mutatePeer && options.mutatePeer[clone.desk_id]) options.mutatePeer[clone.desk_id](clone);
+        return jsonResponse(clone);
+      }
+    }
     if (options.delayPeers && options.delayPeers.includes(peerDesk)) {
       // Honour the AbortSignal the way a real fetch does: reject with AbortError.
       await new Promise((resolve, reject) => {
@@ -1180,6 +1194,53 @@ test('private limits that match nothing say so, and a real block actually remove
     assert.equal(ctx.dom.root.querySelectorAll('#limits-noop-notice').length, 0, 'real block is not flagged');
     assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 0, 'breaking a leg breaks the ring');
     assert.match(ctx.dom.dump('#summary-stats'), /Closed rings/);
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('two nodes served from one origin (one repo, two paths) are both trusted and the ring holds', async () => {
+  const ctx = await boot({
+    mutateConfig: (config) => {
+      // desk-b and desk-c live in the same GitHub repository: identical origin,
+      // different manifest_path. §13 dedupes on desk_id + full URL, not origin alone.
+      config.allowed_peers = [
+        { desk_id: 'desk-b', origin: 'http://127.0.0.1:4102', manifest_path: '/manifest.json', label: 'repo /desk-b' },
+        { desk_id: 'desk-c', origin: 'http://127.0.0.1:4102', manifest_path: '/repo/desk-c/manifest.json', label: 'repo /desk-c' },
+      ];
+    },
+    // key is url.host + pathname, exactly as the stub composes it
+    extraManifests: { '127.0.0.1:4102/repo/desk-c/manifest.json': 'desk-c' },
+  });
+  try {
+    await ctx.scanAll('allow');
+    const peerFetches = ctx.crossOriginFetches();
+    assert.equal(peerFetches.length, 2, 'both manifests fetched despite sharing one origin');
+    assert.equal(new Set(peerFetches.map((f) => new URL(f.resolved).host)).size, 1, 'one origin, two paths');
+    assert.deepEqual(
+      peerFetches.map((f) => new URL(f.resolved).pathname).sort(),
+      ['/manifest.json', '/repo/desk-c/manifest.json'],
+    );
+
+    // Both peers validated as distinct desks: no identity conflict, three nodes in play.
+    assert.equal(ctx.dom.root.querySelectorAll('#duplicate-desk-notice').length, 0, 'no false duplicate warning');
+    assert.match(ctx.dom.dump('#audit-log'), /Allowed\s*desk-b/);
+    assert.match(ctx.dom.dump('#audit-log'), /Allowed\s*desk-c/);
+    assert.match(ctx.dom.dump('#scan-status'), /Scan complete: 3 valid leg\(s\), 1 closed ring\(s\)/);
+    assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 1, 'ring still found across shared hosting');
+    assert.deepEqual(
+      ctx.app.state.desks.map((d) => d.desk_id),
+      ['desk-a', 'desk-b', 'desk-c'],
+    );
+
+    // Host-only private limit still bites when the host is one of the two shared-origin desks.
+    ctx.dom.sessionStorage.setItem(
+      'loopclear:desk-a:private-limits',
+      JSON.stringify({ blocked_desk_ids: ['desk-c'], excluded_canonical_keys: [] }),
+    );
+    ctx.app.analyze(ctx.app.state.desks, false);
+    assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 0, 'blocking the co-hosted desk breaks the ring');
+    assert.equal(ctx.dom.root.querySelectorAll('#limits-noop-notice').length, 0, 'that block really matched');
   } finally {
     ctx.uninstall();
   }

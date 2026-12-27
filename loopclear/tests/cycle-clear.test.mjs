@@ -1184,3 +1184,22 @@ test('duplicate desk_id claims collapse: the engine keeps one node so edge ids s
   assert.equal(rings.rings[0].edge_ids.length, 2, 'a 2-hop ring uses two distinct edge ids');
   assert.equal(new Set(rings.rings[0].edge_ids).size, 2);
 });
+
+test('CSP origins are normalized and deduped exactly like the runtime compares them', async () => {
+  const sync = await import('../scripts/sync-vendor.mjs');
+  const origins = sync.collectOrigins({
+    allowed_peers: [
+      { desk_id: 'desk-b', origin: 'https://User.GitHub.IO/', manifest_path: '/desk-b/manifest.json' },
+      { desk_id: 'desk-c', origin: 'https://user.github.io:443', manifest_path: '/desk-c/manifest.json' },
+      { desk_id: 'desk-d', origin: 'https://other.github.io', manifest_path: '/repo/manifest.json' },
+      { desk_id: 'desk-e', origin: 'https://other.github.io', manifest_path: '/repo2/manifest.json' },
+    ],
+  });
+  // Two co-hosted nodes on one origin must not double-list it, and the casing/port
+  // variants must collapse onto the string the page will actually fetch.
+  assert.deepEqual(origins, ['https://other.github.io', 'https://user.github.io']);
+  const connectSrc = sync.buildConnectSrc(origins);
+  assert.equal(connectSrc, "'self' https://other.github.io https://user.github.io");
+  // Unparseable values survive rather than vanishing, so the disagreement test still fires.
+  assert.deepEqual(sync.collectOrigins({ allowed_peers: [{ desk_id: 'x', origin: 'not a url' }] }), ['not a url']);
+});

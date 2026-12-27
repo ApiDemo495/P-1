@@ -109,10 +109,10 @@ loopclear/
 │   ├── sync-vendor.mjs       copies engine/+shared-ui/ into every node, generates CSP
 │   └── dev-server.mjs        3 local origins (4101/4102/4103) with realistic CORS
 ├── tests/
-│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (58)
+│   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (59)
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
-│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (32)
+│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (33)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 └── README.md
 ```
@@ -189,6 +189,9 @@ gives a working GitHub Pages site with no path surprises.
   `#edge-cap-notice` / `#search-truncated-notice` warning, so a partial result is never
   presented as a complete one. The ceilings live on `state.search` so they can be lowered
   in a console (and in the UI suite) to exercise the partial-results path for real.
+* Several nodes may live in **one** GitHub Pages site (`https://user.github.io/repo-A/`
+  and `…/repo-B/`). They share an origin but are separate peers: consent, fetching and
+  deduplication key on the full manifest URL, and the generated CSP lists that origin once.
 * Desk identity is `desk_id`: if two loaded manifests claim the same `desk_id`, the engine
   keeps the first, reports it in `stats.duplicateDeskIds`, and the UI warns. Without this a
   mirror could forge ring membership.
@@ -298,7 +301,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (110 tests, `npm test`)
+### Executed automatically (112 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
@@ -309,7 +312,8 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 | Window math | `24:00` end, cross-midnight and week-boundary intervals, previous-week and next-week wrap intersections (`+14:00` vs `+00:00`, `-05:00` vs `+00:00`), overlap produced purely by UTC-offset conversion (`+05:30`, `-03:30`, `-11:00`, `+14:00`) with no negative day indices, the week-edge slot rendering as `24:00`, interval split preserving duration, host-offset display strings |
 | Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, bidi/zero-width stripping (`invisible_characters`), non-JSON payloads, optional-by-null private limits |
 | Hardened fetch | `application/json` required (no `.json` fallback), incremental byte cap aborting mid-stream, allowlist rejection **before** `fetch` is called |
-| CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness, and that every `engine/`+`shared-ui/` file is in `VENDOR_FILES` and present in all four nodes (guards verified to fail on deliberate drift) |
+| Co-hosted nodes | two nodes served from **one** origin with different repo-prefixed `manifest_path`s: both peers fetched (dedupe is `desk_id` + full URL, never origin alone), both validated, the ring still found, and blocking the co-hosted desk still breaks it |
+| CSP / vendor | origin normalization (`https://User.GitHub.IO/`, `:443`, trailing slash collapse to what `URL.origin` will request; no double-listing), `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness, and that every `engine/`+`shared-ui/` file is in `VENDOR_FILES` and present in all four nodes (guards verified to fail on deliberate drift) |
 | Runtime UI | Boots the real `desk-a/index.html` in a DOM stub: same-origin-only load, one-consent-card-at-a-time, honest metadata disclosure text, exact `RequestInit` on every peer fetch, Skip/Abort paths, offline peer + HTML reply + mismatched `desk_id` + oversized body + timeout clamp, hostile manifest text rendered inert (no `img`/`iframe`/`on*` attributes, SVG labels survive escaping), results/stats/diagnostics text, keyboard-focusable SVG nodes, reduced-motion, commitment modal gating (`COMMIT`, two boxes, focus trap, Escape), missing-Web-Crypto state (no `crypto.subtle` → disabled form, explanatory notice, no half-written slip), slip reference format, re-commit guard, print root, demo isolation into `:demo-commitments`, storage namespacing between two desks on one origin, duplicate-`desk_id` peer blocked, visible partial-results notices, notices replaced not stacked on re-scan, and recovery when rendering throws (`state.scanning` released, button re-enabled, `#scan-error-notice`) |
 
 The DOM harness deliberately **throws** on `innerHTML`, `insertAdjacentHTML`,

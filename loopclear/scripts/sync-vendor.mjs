@@ -55,7 +55,14 @@ export function readDeskConfig(desk) {
 export function collectOrigins(config) {
   const origins = new Set();
   for (const peer of config.allowed_peers || []) {
-    if (peer && typeof peer.origin === 'string') origins.add(peer.origin);
+    if (!peer || typeof peer.origin !== 'string') continue;
+    // Normalize exactly like the runtime does (schema-validator + URL.origin), so the
+    // generated CSP can never list an origin the page will not actually request.
+    try {
+      origins.add(new URL(peer.origin).origin);
+    } catch {
+      origins.add(peer.origin);
+    }
   }
   return [...origins].sort();
 }
