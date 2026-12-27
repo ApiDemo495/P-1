@@ -214,6 +214,17 @@ const demoToggle = hasDom ? document.getElementById('demo-toggle') : null;
 const demoFromQuery = hasDom ? new URLSearchParams(window.location.search).has('demo') : false;
 if (demoToggle && demoFromQuery) demoToggle.checked = true;
 
+// Result-area warning notices, keyed so each render pass shows exactly the ones whose
+// condition currently holds and deletes the rest. Without that sweep a stale "your limits
+// were dropped" warning would keep alarming the visitor after the limits were fixed.
+const NOTICE_IDS = [
+  'duplicate-desk-notice',
+  'edge-cap-notice',
+  'search-truncated-notice',
+  'limits-problem-notice',
+  'limits-noop-notice',
+];
+
 const state = {
   config: null,
   manifest: null,
@@ -224,6 +235,10 @@ const state = {
   // Engine ceilings. Kept on state so a developer (and tests/browser-flow.test.mjs) can
   // lower them and watch the partial-results notices render from the real code path.
   search: { maxSteps: 200000, maxCandidateEdges: 20000 },
+  // Set by readPrivateLimits() when stored limits are unusable, and by analyze() when
+  // limits match nothing in the loaded data.
+  limitsProblem: null,
+  ineffectiveLimits: { blocked: [], excluded: [] },
 };
 
 // The host desk's UTC offset, used for every meetup-time display. A desk may publish
@@ -264,17 +279,39 @@ function limitsStore(mode) {
   return useLocal ? window.localStorage : window.sessionStorage;
 }
 
+// Private limits are a visitor control: if stored values cannot be used, the scan
+// silently widens what the visitor asked to hide. That must never be invisible, so every
+// failure records a human-readable reason in state.limitsProblem, which renderResults()
+// prints above the summary.
 function readPrivateLimits() {
+  state.limitsProblem = null;
+  let raw = null;
   try {
     const mode = window.localStorage.getItem(limitsModeKey()) === 'local' ? 'local' : 'session';
-    const raw = limitsStore(mode).getItem(limitsKey());
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    const result = validatePrivateLimits(parsed);
-    return result.ok ? result.data : null;
+    raw = limitsStore(mode).getItem(limitsKey());
   } catch {
+    state.limitsProblem =
+      'Stored private limits could not be read from this browser, so this scan applied no private limits.';
     return null;
   }
+  if (!raw) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    state.limitsProblem =
+      'Stored private limits are not readable data (truncated or hand-edited), so this scan applied no private limits.';
+    return null;
+  }
+  const result = validatePrivateLimits(parsed);
+  if (!result.ok) {
+    const codes = [...new Set(result.errors.map((e) => e.code))].join(', ');
+    state.limitsProblem =
+      `Stored private limits were rejected (${codes}) and are NOT in effect: this scan applied no ` +
+      'private limits. Correct the values in the Private deal limits form and save again.';
+    return null;
+  }
+  return result.data;
 }
 
 function persistPrivateLimits(data, mode) {
@@ -568,6 +605,30 @@ function renderResults(summary, ringsResult, evaluation, demo) {
         'More rings may exist that are not listed below.',
     ]);
   }
+  if (state.limitsProblem) {
+    notices.push(['limits-problem-notice', `Private limits are not in effect: ${state.limitsProblem}`]);
+  }
+  const noop = state.ineffectiveLimits || { blocked: [], excluded: [] };
+  if (noop.blocked.length > 0 || noop.excluded.length > 0) {
+    const parts = [];
+    if (noop.blocked.length > 0) parts.push(`blocked desk_id ${noop.blocked.map((x) => `"${x}"`).join(', ')}`);
+    if (noop.excluded.length > 0) {
+      parts.push(`excluded canonical_key ${noop.excluded.map((x) => `"${x}"`).join(', ')}`);
+    }
+    notices.push([
+      'limits-noop-notice',
+      `Private limits that matched nothing: ${parts.join(' and ')}. Nothing loaded carries ` +
+        'those ids or keys, so they hid no legs this run. Desk ids and keys are matched exactly.',
+    ]);
+  }
+
+  const wanted = new Set(notices.map((entry) => entry[0]));
+  for (const id of NOTICE_IDS) {
+    if (wanted.has(id)) continue;
+    const stale = document.querySelector('#' + id);
+    if (stale) stale.remove();
+  }
+  // Rebuild the ones that apply so the text always matches this exact run.
   for (const [id, text] of notices) {
     // querySelector (not getElementById) because these ids only exist after the first
     // render, and a missing id must read as null rather than throw.
@@ -579,6 +640,7 @@ function renderResults(summary, ringsResult, evaluation, demo) {
     warn.textContent = text;
     if (statsRoot.parentNode) statsRoot.parentNode.insertBefore(warn, statsRoot);
   }
+
 
   const stats = [
     [summary.stats.desks, 'Desks loaded'],
@@ -986,9 +1048,24 @@ async function runScan() {
   }
 }
 
+function ineffectiveLimits(localLimits, desks) {
+  const loadedDeskIds = new Set(desks.map((d) => d && d.desk_id).filter(Boolean));
+  const presentKeys = new Set();
+  for (const d of desks) {
+    for (const item of [...((d && d.haves) || []), ...((d && d.wants) || [])]) {
+      if (item && item.canonical_key) presentKeys.add(item.canonical_key);
+    }
+  }
+  return {
+    blocked: (localLimits.blocked_desk_ids || []).filter((id) => !loadedDeskIds.has(id)),
+    excluded: (localLimits.excluded_canonical_keys || []).filter((key) => !presentKeys.has(key)),
+  };
+}
+
 function analyze(desks, demo) {
   state.desks = desks;
   const localLimits = engineLimitsFromPrivate(readPrivateLimits());
+  state.ineffectiveLimits = ineffectiveLimits(localLimits, desks);
   const evaluation = evaluateCandidateEdges(desks, {
     hostDeskId: deskId,
     localLimits,

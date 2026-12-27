@@ -111,8 +111,8 @@ loopclear/
 ├── tests/
 │   ├── cycle-clear.test.mjs         engine, validator, contract + CSP/vendor guards (58)
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
-│   │                                property-based invariants, dense-graph bounds (16)
-│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (30)
+│   │                                property-based invariants, dense-graph bounds (20)
+│   ├── browser-flow.test.mjs        runtime UI suite against the real pages (32)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 └── README.md
 ```
@@ -200,6 +200,11 @@ gives a working GitHub Pages site with no path surprises.
 * Weekly window math runs on a canonical 10 080-minute modulo ring. UTC-offset conversion
   is what pushes a window across the week boundary — that wraparound case is tested, as is
   a `24:00` end time. Local windows must have `start < end`.
+* Private deal limits are read back defensively. Unparseable, truncated, hand-edited or
+  out-of-range stored values are **never** applied silently: the scan proceeds with no
+  private limits and the page says so (`#limits-problem-notice`). Limits that had nothing to
+  match are listed too (`#limits-noop-notice`), because a blocked `desk_id` typed with the
+  wrong case or a key nobody lists is otherwise indistinguishable from a limit that worked.
 * All meetup times are displayed in the **host desk's UTC offset with the offset shown**
   (e.g. `Sat 11:30–14:00 UTC+05:30`), never as visitor-local or UTC-only.
 
@@ -262,6 +267,7 @@ central server, not a legal contract."*
 | T3 | **Prototype pollution from untrusted JSON** | Allowlist validation rejects `__proto__`, `constructor`, `prototype`, unknown keys (stripped + warned); `JSON.parse` never merged into live objects; deep `cleanCopy` | — |
 | T4 | **Data exfiltration via peer hints** | Hints shown `Untrusted peer_hint — BLOCKED` unless the exact origin is in `allowed_peers`; origin re-checked immediately before `fetch()`; `credentials: 'omit'`; `redirect: 'error'`; `no-referrer`; per-run peer cap; dedupe by `desk_id` + full manifest URL so circular hints cannot loop | A `GET` still leaks IP + user-agent to hosts you approve — stated on each consent card |
 | T5 | **Oversized / slow peer responses (DoS on the visitor)** | Incremental stream byte cap with abort, `AbortController` timeout, capped `max_peers_per_run`, three bounded search ceilings (`maxCandidateEdges`, `maxSteps`, ring cap) each reported as a visible partial-results notice | A pathological host can still stall one leg until the timeout |
+| T11 | **Privacy controls silently failing open** (corrupt, truncated or out-of-range stored private limits; blocks/exclusions that match nothing) | `readPrivateLimits()` records why it dropped stored values and `#limits-problem-notice` prints it above the results; `#limits-noop-notice` lists blocked desk_ids and excluded keys that matched no loaded desk or item; notices are swept when their condition no longer holds | We cannot invent limits the visitor never wrote, so the fallback is "no private limits" — but it is always announced, never silent |
 | T10 | **Desk-identity spoofing / display spoofing** | Duplicate `desk_id` from a second manifest URL is dropped and audited (`acceptPeerManifest`), and the engine de-duplicates by `desk_id` as a second line of defence; bidi (U+202E), zero-width and other invisible format characters are stripped from every string, with an `invisible_characters` warning | Zone labels and titles are still human-authored claims; verify in person |
 | T6 | **PII leakage in your own manifest** | Coarse zone labels, rounded coordinates, validator warning above 4 decimal places, `PRIVACY_CHECKLIST.md`, no address fields in the schema | Publishing is a human act; the checklist is the control |
 | T7 | **Stale vendored code / CSP drift** | `sync-vendor.mjs` regenerates `connect-src` from each config; `node --test` **fails** if any `vendor/` copy differs from source or the CSP matches neither config nor dev origins | GitHub Pages caches aggressively; re-deploy after edits |
@@ -292,14 +298,15 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (104 tests, `npm test`)
+### Executed automatically (110 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
 | Engine | Demo dataset (0 two-way, 1 canonical ring, `desk-a ⇢ desk-c` rejected on `condition_tier` only), 4-way discovery + rotation dedupe, ring identity by `edge_id` sequence, ranking order, `maxRings` applied **after** ranking, `maxSteps` → `truncated: true`, self-loops, distance/overlap/condition precedence, host-only private limits, whole-ring blocks/exclusions, `time_slot` items, `effectiveMaxHops` clamp, shuffle-invariance, duplicate-`desk_id` de-duplication |
 | Property-based | 200 seeded desk universes (deterministic LCG, no `Math.random`) checked for: unique `edge_id`s, no self-loops, key/type/condition/overlap/distance actually holding for every accepted leg, unique `ring_id`s, no repeated desk, closed forward walk, canonical rotation to the smallest desk id, ranking order, permutation invariance; plus overlap symmetry over 300 seeded window pairs and haversine symmetry/bounds |
 | Resource bounds | 12 desks at the schema item maxima (13 728 legs) finishes in ~250 ms / 26 MB, `maxCandidateEdges` stops at exactly the requested count, `maxSteps` bounds edge examinations, a dense multigraph hits the ring ceiling instead of OOM (this replaced a reproducible heap exhaustion) |
-| Window math | `24:00` end, cross-midnight and week-boundary intervals, overlap produced purely by UTC-offset conversion (`+14:00`, `-00:30`), interval split preserving duration, host-offset display strings |
+| Cross-node agreement | the ring discovered from `desk-a`, `desk-b` and `desk-c` yields one identical `ring_id`, cycle, bottleneck and total distance; a reversed trading direction is a different ring identity |
+| Window math | `24:00` end, cross-midnight and week-boundary intervals, previous-week and next-week wrap intersections (`+14:00` vs `+00:00`, `-05:00` vs `+00:00`), overlap produced purely by UTC-offset conversion (`+05:30`, `-03:30`, `-11:00`, `+14:00`) with no negative day indices, the week-edge slot rendering as `24:00`, interval split preserving duration, host-offset display strings |
 | Validator | `__proto__`/`constructor`, `javascript:` URLs, `http:` in production, exact-origin violations, `desk_id` mismatch, `../` traversal, oversized strings/arrays, `start >= end`, malformed offsets, duplicate ids, `NaN`/`Infinity`, control-character stripping, bidi/zero-width stripping (`invisible_characters`), non-JSON payloads, optional-by-null private limits |
 | Hardened fetch | `application/json` required (no `.json` fallback), incremental byte cap aborting mid-stream, allowlist rejection **before** `fetch` is called |
 | CSP / vendor | `connect-src` vs `desk.config.json` for every node, no `unsafe-inline`/`unsafe-eval`, required directives, byte-for-byte `vendor/` freshness, and that every `engine/`+`shared-ui/` file is in `VENDOR_FILES` and present in all four nodes (guards verified to fail on deliberate drift) |

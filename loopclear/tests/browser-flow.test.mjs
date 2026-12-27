@@ -1108,3 +1108,79 @@ test('a render failure releases the scanner instead of stranding it on "Scanning
     ctx.uninstall();
   }
 });
+
+const LIMITS_KEY = 'loopclear:desk-a:private-limits';
+
+test('unusable stored private limits are announced instead of failing open silently', async () => {
+  const ctx = await boot();
+  try {
+    await ctx.scanAll('allow');
+    const before = ctx.dom.root.querySelectorAll('.ring-card').length;
+    assert.equal(before, 1, 'demo ring found with no limits');
+
+    // Truncated / hand-edited storage: JSON.parse throws inside readPrivateLimits().
+    ctx.dom.sessionStorage.setItem(LIMITS_KEY, '{"private_min_condition_tier": 3, "blocked_desk_id');
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const notice = ctx.dom.document.querySelector('#limits-problem-notice');
+    assert.ok(notice, 'the dropped limits are announced');
+    assert.match(notice.textContent, /Private limits are not in effect/);
+    assert.match(notice.textContent, /not readable data/);
+    assert.match(notice.textContent, /applied no private limits/);
+    // Fail-open is allowed only because it is visible: results are still shown.
+    assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 1);
+
+    // Well-formed but out-of-range values are reported with the validator's codes.
+    ctx.dom.sessionStorage.setItem(LIMITS_KEY, JSON.stringify({ private_min_overlap_minutes: 9999 }));
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const again = ctx.dom.document.querySelector('#limits-problem-notice');
+    assert.match(again.textContent, /rejected \(out_of_range\)/);
+    assert.match(again.textContent, /are NOT in effect/);
+
+    // Once the stored value is valid the warning disappears (not stacked).
+    ctx.dom.sessionStorage.setItem(
+      LIMITS_KEY,
+      JSON.stringify({ private_min_condition_tier: 3, blocked_desk_ids: [], excluded_canonical_keys: [] }),
+    );
+    ctx.app.analyze(ctx.app.state.desks, false);
+    assert.equal(ctx.dom.root.querySelectorAll('#limits-problem-notice').length, 0, 'notice cleared after fix');
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+test('private limits that match nothing say so, and a real block actually removes the ring', async () => {
+  const ctx = await boot();
+  try {
+    await ctx.scanAll('allow');
+    ctx.dom.sessionStorage.setItem(
+      LIMITS_KEY,
+      JSON.stringify({
+        private_max_distance_km: null,
+        private_min_condition_tier: null,
+        private_min_overlap_minutes: null,
+        blocked_desk_ids: ['desk-zz'],
+        excluded_canonical_keys: ['k-nope'],
+      }),
+    );
+    ctx.app.analyze(ctx.app.state.desks, false);
+    const noop = ctx.dom.document.querySelector('#limits-noop-notice');
+    assert.ok(noop, 'ineffective limits are reported');
+    assert.match(noop.textContent, /Private limits that matched nothing/);
+    assert.match(noop.textContent, /"desk-zz"/);
+    assert.match(noop.textContent, /"k-nope"/);
+    assert.match(noop.textContent, /hid no legs this run/);
+    assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 1, 'they changed nothing');
+
+    // Same path with a desk that exists: no "matched nothing" warning, and the ring is gone.
+    ctx.dom.sessionStorage.setItem(
+      LIMITS_KEY,
+      JSON.stringify({ blocked_desk_ids: ['desk-b'], excluded_canonical_keys: [] }),
+    );
+    ctx.app.analyze(ctx.app.state.desks, false);
+    assert.equal(ctx.dom.root.querySelectorAll('#limits-noop-notice').length, 0, 'real block is not flagged');
+    assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 0, 'breaking a leg breaks the ring');
+    assert.match(ctx.dom.dump('#summary-stats'), /Closed rings/);
+  } finally {
+    ctx.uninstall();
+  }
+});

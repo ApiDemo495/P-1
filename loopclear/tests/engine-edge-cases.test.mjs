@@ -18,6 +18,7 @@ import {
   evaluateCandidateEdges,
   findSwapRings,
   effectiveMaxHops,
+  canonicalEdgeKey,
   formatSlot,
   WEEK_MINUTES,
   windowToUtcIntervals,
@@ -590,4 +591,95 @@ test('dense multigraph hits the tracked-ring ceiling instead of exhausting memor
     'truncation reason is one of the two ceilings',
   );
   assert.ok(process.memoryUsage().heapUsed < 600 * 1048576, 'heap stayed bounded on a pathological graph');
+});
+
+/* ------------------------------------------------------------------ */
+/* Cross-node agreement + week-boundary arithmetic (probe-derived)      */
+/* ------------------------------------------------------------------ */
+
+function node(id, lat, lon, offset, haveKey, wantKey) {
+  return desk(id, {
+    lat,
+    lon,
+    windows: [{ day: 'Sat', start: '10:00', end: '14:00', utc_offset: offset }],
+    haves: [{ item_id: `${id}-h`, canonical_key: haveKey, title: `H ${id}`, item_type: 'physical', condition_tier: 3, condition_note: 'n', quantity: 1 }],
+    wants: [{ want_id: `${id}-w`, canonical_key: wantKey, title: `W ${id}`, item_type: 'physical', min_condition: 1 }],
+  });
+}
+
+test('the same ring gets one ring_id no matter which desk hosts the scan', () => {
+  const ds = [
+    node('desk-a', 12, 77, '+05:30', 'k1', 'k3'),
+    node('desk-b', 12.01, 77.01, '+05:30', 'k2', 'k1'),
+    node('desk-c', 12.02, 77.02, '+05:30', 'k3', 'k2'),
+  ];
+  const seen = {};
+  for (const host of ['desk-a', 'desk-b', 'desk-c']) {
+    const evaluation = evaluateCandidateEdges(ds, { hostDeskId: host, localLimits: limits(), configMinOverlapMinutes: 30 });
+    const found = findSwapRings(evaluation.validEdges, { minHops: 2, maxHops: 4, maxRings: 25, maxSteps: 200000 });
+    seen[host] = found.rings;
+  }
+  assert.equal(seen['desk-a'].length, 1, 'a 3-way ring exists');
+  // The whole premise of the network: three independently hosted pages must be able to
+  // say "we all committed the same ring", so the identity cannot depend on the host.
+  assert.equal(seen['desk-b'][0].ring_id, seen['desk-a'][0].ring_id, 'desk-b sees the same ring_id');
+  assert.equal(seen['desk-c'][0].ring_id, seen['desk-a'][0].ring_id, 'desk-c sees the same ring_id');
+  for (const host of Object.keys(seen)) {
+    const ring = seen[host][0];
+    assert.deepEqual(ring.desk_cycle, ['desk-a', 'desk-b', 'desk-c'], `${host}: canonical rotation`);
+    assert.equal(ring.bottleneck_overlap_minutes, 240);
+    assert.ok(Math.abs(ring.total_distance_km - 6.221674342) < 1e-6, `${host}: identical total distance`);
+  }
+});
+
+test('a reversed trading direction is never the same ring', () => {
+  const forward = [{ edge_id: 'a->b/1' }, { edge_id: 'b->c/1' }, { edge_id: 'c->a/1' }];
+  const reverse = [{ edge_id: 'a->c/1' }, { edge_id: 'c->b/1' }, { edge_id: 'b->a/1' }];
+  assert.notEqual(canonicalEdgeKey(forward), canonicalEdgeKey(reverse), 'Giver->Receiver direction is part of identity');
+});
+
+test('windows that wrap the week boundary still intersect correctly', () => {
+  // Mon 01:00-03:00 at UTC+14 is Sun 11:00-13:00 of the PREVIOUS week; it must still
+  // overlap Sun 11:00-13:00 published at UTC+00:00 in this week.
+  const shifted = [{ day: 'Mon', start: '01:00', end: '03:00', utc_offset: '+14:00' }];
+  const plain = [{ day: 'Sun', start: '11:00', end: '13:00', utc_offset: '+00:00' }];
+  assert.equal(computeWindowOverlap(shifted, plain).maxOverlapMinutes, 120, 'forward order');
+  assert.equal(computeWindowOverlap(plain, shifted).maxOverlapMinutes, 120, 'reversed order');
+
+  // Sun 20:00-24:00 at UTC-05 is Mon 01:00-05:00 of the NEXT week.
+  const next = [{ day: 'Sun', start: '20:00', end: '24:00', utc_offset: '-05:00' }];
+  const early = [{ day: 'Mon', start: '02:00', end: '06:00', utc_offset: '+00:00' }];
+  const overlap = computeWindowOverlap(next, early);
+  assert.equal(overlap.maxOverlapMinutes, 180, 'Mon 02:00-05:00 is shared');
+  assert.deepEqual(overlap.bestSlot, { startUtcMin: 120, endUtcMin: 300, duration: 180 });
+
+  // A slot ending exactly at the week edge must display 24:00, not 00:00.
+  const whole = [{ day: 'Sun', start: '00:00', end: '24:00', utc_offset: '+00:00' }];
+  const full = computeWindowOverlap(whole, whole);
+  assert.equal(full.maxOverlapMinutes, 1440);
+  assert.equal(full.bestSlot.endUtcMin, 10080);
+  assert.equal(formatSlot(full.bestSlot, 0), 'Sun 00:00-24:00 UTC+00:00');
+});
+
+test('extreme offsets convert, round-trip, and format without negative indices', () => {
+  const cases = [
+    ['-11:00', { startUtcMin: 690, endUtcMin: 810 }],
+    ['-03:30', { startUtcMin: 240, endUtcMin: 360 }],
+    ['+14:00', { startUtcMin: 9270, endUtcMin: 9390 }],
+    ['+05:30', { startUtcMin: 9780, endUtcMin: 9900 }],
+  ];
+  for (const [offset, expected] of cases) {
+    const ov = computeWindowOverlap(
+      [{ day: 'Mon', start: '00:30', end: '02:30', utc_offset: offset }],
+      [{ day: 'Mon', start: '00:00', end: '04:00', utc_offset: offset }],
+    );
+    assert.equal(ov.maxOverlapMinutes, 120, `${offset}: 2 h shared`);
+    assert.equal(ov.bestSlot.startUtcMin, expected.startUtcMin, `${offset}: start minute`);
+    assert.equal(ov.bestSlot.endUtcMin, expected.endUtcMin, `${offset}: end minute`);
+    const text = formatSlot(ov.bestSlot, 330);
+    assert.ok(!/NaN|undefined/.test(text), `${offset}: no NaN/undefined in "${text}"`);
+    assert.match(text, /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{2}:\d{2}){2}( |$)|^/);
+  }
+  assert.equal(formatSlot({ startUtcMin: 690, endUtcMin: 810, duration: 120 }, 330), 'Mon 17:00-19:00 UTC+05:30');
+  assert.equal(formatSlot({ startUtcMin: 9270, endUtcMin: 9390, duration: 120 }, 330), 'Sun 16:00-18:00 UTC+05:30');
 });
