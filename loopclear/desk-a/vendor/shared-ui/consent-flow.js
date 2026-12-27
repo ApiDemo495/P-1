@@ -837,10 +837,25 @@ function renderCommitments() {
     const printBtn = el('button', 'btn--ghost', 'Print meetup slip');
     printBtn.type = 'button';
     printBtn.addEventListener('click', () => {
-      const printRoot = document.getElementById('slip-print-root');
+      // querySelector, not getElementById: a forked template may lack the print area,
+      // and a missing id must read as null instead of throwing inside a click handler.
+      const printRoot = document.querySelector('#slip-print-root');
+      if (!printRoot) {
+        setStatus('This page has no print area (#slip-print-root), so the slip could not be sent to the printer. Your commitment is still stored locally.');
+        return;
+      }
       clear(printRoot);
       printRoot.appendChild(createSlipElement(record));
-      window.print();
+      try {
+        window.print();
+        setStatus('Print dialog opened. The slip never leaves this browser.');
+      } catch (error) {
+        // Do not leave a half-used slip mounted, and never die silently: the visitor
+        // still holds a local commitment and must know printing did not happen.
+        clear(printRoot);
+        const reason = error && error.message ? String(error.message) : 'unknown error';
+        setStatus(`Printing failed (${reason}). Your commitment is still stored locally and listed below.`);
+      }
     });
     card.appendChild(printBtn);
     list.appendChild(card);

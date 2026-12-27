@@ -50,6 +50,8 @@ function htmlFor(desk) {
  *   failingPeers  array of desk ids whose manifest should fail
  *   confirmAnswers  answers for successive window.confirm() prompts
  *   reducedMotion   pretend prefers-reduced-motion: reduce
+ *   printThrows   window.print() throws, as in a browser that blocks printing
+ *   extraManifests  { 'host:port/path': deskFolder } to model repo-prefixed nodes
  */
 async function boot(options = {}) {
   const desk = options.desk || 'desk-a';
@@ -130,6 +132,7 @@ async function boot(options = {}) {
     },
     confirmAnswers: options.confirmAnswers,
     reducedMotion: options.reducedMotion,
+    printThrows: options.printThrows,
   });
 
   const uninstall = install(dom);
@@ -1241,6 +1244,61 @@ test('two nodes served from one origin (one repo, two paths) are both trusted an
     ctx.app.analyze(ctx.app.state.desks, false);
     assert.equal(ctx.dom.root.querySelectorAll('.ring-card').length, 0, 'blocking the co-hosted desk breaks the ring');
     assert.equal(ctx.dom.root.querySelectorAll('#limits-noop-notice').length, 0, 'that block really matched');
+  } finally {
+    ctx.uninstall();
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* 12. print-path fault tolerance                                      */
+/* ------------------------------------------------------------------ */
+
+async function commitFirstRing(ctx) {
+  const commitBtn = ctx.dom.document.querySelectorAll('#rings button')[0];
+  commitBtn.click();
+  await ctx.dom.flush(10);
+  const boxes = ctx.dom.document.querySelectorAll('.modal input[type="checkbox"]');
+  for (const box of boxes) {
+    box.checked = true;
+    box.dispatchEvent(new ctx.dom.LCEvent('change'));
+  }
+  const typed = ctx.dom.document.getElementById('commit-typed');
+  typed.value = 'COMMIT';
+  typed.dispatchEvent(new ctx.dom.LCEvent('input'));
+  ctx.dom.document.querySelectorAll('.modal button').find((b) => /Record Local Commitment/.test(b.textContent)).click();
+  await ctx.dom.flush(30);
+  return JSON.parse(ctx.dom.localStorage.getItem('loopclear:desk-a:commitments'))[0];
+}
+
+test('a blocked printer or a missing print area is reported instead of throwing', async () => {
+  const ctx = await boot({ printThrows: true });
+  try {
+    await ctx.scanAll('allow');
+    // The commitment itself must survive a broken print pipeline.
+    const record = await commitFirstRing(ctx);
+    assert.match(record.slip_ref, /^LC-[0-9A-F]{4}-[0-9A-F]{4}$/);
+    // Recording a commitment never depends on the printer being reachable.
+    assert.equal(ctx.dom.document.querySelector('.modal'), null, 'modal closed on success');
+    assert.equal(ctx.calls.print, 0, 'committing does not print by itself');
+    assert.match(ctx.dom.dump('#commitments-list'), new RegExp(record.slip_ref));
+
+    // First print attempt hits the blocked printer: stated failure, no stale slip.
+    const printBtn = ctx.dom.document.querySelectorAll('#commitments-list button').find((b) => /Print meetup slip/.test(b.textContent));
+    assert.ok(printBtn, 'print button present on the stored slip');
+    printBtn.click();
+    await ctx.dom.flush(6);
+    assert.match(ctx.dom.dump('#scan-status'), /Printing failed \(Printing is blocked by this browser\)/);
+    assert.match(ctx.dom.dump('#scan-status'), /still stored locally/);
+    assert.equal(ctx.dom.document.querySelectorAll('#slip-print-root .slip').length, 0, 'print area cleaned up');
+    assert.match(ctx.dom.dump('#commitments-list'), new RegExp(record.slip_ref), 'slip still listed');
+
+    // Missing print area (a forked template that dropped the node): graceful message.
+    ctx.dom.document.getElementById('slip-print-root').remove();
+    printBtn.click();
+    await ctx.dom.flush(6);
+    assert.match(ctx.dom.dump('#scan-status'), /has no print area/);
+    assert.match(ctx.dom.dump('#scan-status'), /still stored locally/);
+    assert.equal(ctx.dom.root.querySelectorAll('.commitment').length, 1, 'commitment list survives');
   } finally {
     ctx.uninstall();
   }

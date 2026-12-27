@@ -526,7 +526,14 @@ export function createDom(options = {}) {
       media: query,
       addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
     }),
-    print: () => { calls.print += 1; },
+    print: () => {
+      calls.print += 1;
+      // Some browsers refuse to print (blocked popup, sandboxed frame, headless kiosk)
+      // and window.print() throws; tests need to exercise that path.
+      if (options.printThrows) {
+        throw new Error(options.printThrows === true ? 'Printing is blocked by this browser' : String(options.printThrows));
+      }
+    },
     alert: (message) => { calls.alerts.push(message); },
     confirm: (message) => {
       calls.confirm.push(message);
