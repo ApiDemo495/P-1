@@ -11,17 +11,19 @@ watch without sound.
 
 ## Before you press record
 
-1. Deploy. `agentic/sites.json` bases must be the live URLs (use
+1. `npm start` in `loopclear/` — one command, both server shapes, every URL printed, and the http
+   facts checked. Record from there if the entry is not deployed yet; the deployed host is better.
+2. Deploy. `agentic/sites.json` bases must be the live URLs (use
    `node scripts/build-agentic.mjs --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"`,
    then `bash scripts/submit-desk.sh` for the URL to submit and `npm run self-check` (with
    `CHROME_PATH` set, if a browser exists) for the organizers' own verdict
    for a project Pages site), then commit the rebuilt `sites/`.
-2. `node conformance/check_site.mjs <live desk-a URL>` → expect FAIL=0. Fix anything it names before
-   recording; the judges re-run this command.
-3. If you can, publish **one** desk on a second host so the partner consent card actually appears. If
+3. `bash scripts/submit-desk.sh <live desk-a URL> --chrome <path>` → expect FAIL=0. Fix anything it
+   names before recording; the judges re-run this command.
+4. If you can, publish **one** desk on a second host so the partner consent card actually appears. If
    all three stay on one host, the card in the demo is the page's own per-desk scan consent, which is
    still real — just don't claim the runtime's cross-origin gate was shown.
-4. Do a dry run of every step below, then start from a cleared browser profile
+5. Do a dry run of every step below, then start from a cleared browser profile
    (Settings → clear site data, or the assistant's own `clear_local_data`) so nothing is already
    recorded on camera.
 

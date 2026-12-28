@@ -77,7 +77,12 @@ three that cost real time in this conversion — none of them is about the model
       `npm test` against a scripted OpenAI-compatible endpoint (SSE in, this page's action run, grounded
       answer out, key confined to the one router), so what a browser adds is a real provider's answer and
       the rendering around it. See the not-verified list in `AGENTIC.md`.
-- [ ] `npm test` → 143 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm start` brings the entry up by itself and prints what it verified: `sites/` served the way
+      Pages will serve it, the three-origin harness, the public manifest readable cross-origin with
+      `no-store`, and the desk's private module **not** readable cross-origin. It exits non-zero if any
+      of that is untrue, and `npm start -- --once` checks without staying up. It renders nothing, so it
+      proves no layout and no page behaviour — those still need a browser.
+- [ ] `npm test` → 144 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
 - [ ] Decided which Pages shape you are publishing, and `_headers` written where Pages reads it: a
       project site published from the repository root does **not** read `loopclear/sites/_headers`.

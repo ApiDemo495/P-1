@@ -25,7 +25,7 @@ loopclear/
 │   ├── _headers            GitHub Pages CORS rules for the three public files, and only those
 │   └── index.html          landing page for the published root
 ├── engine/peer-fetch.js    the hardened peer fetch, now shared by the page and the bridge
-└── scripts/build-agentic.mjs, scripts/serve-agentic.mjs
+└── scripts/  build-agentic.mjs, serve-agentic.mjs, autostart.mjs, submit-desk.sh, self-check.mjs
 ```
 
 ## Commands
@@ -35,9 +35,10 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 30 tests: actions, dialogs, bridge, a
+node --test tests/agent-layer.test.mjs      # 31 tests: actions, dialogs, bridge, a
 #                                       whole model turn against a scripted provider
 npm run self-check                            # the organizers' conformance checker, per desk
+npm start                                     # rebuild, serve both shapes, verify, print the URLs
 ```
 
 `npm run self-check` starts the local static server, finds a checkout of `agentic-web` (or take
@@ -47,6 +48,22 @@ neither it runs files and structure
 and prints, rather than hiding, that the page half did not run. Two ways it could report a clean site
 it never looked at — a bad `--tool` falling back to another copy, and a run that produced no results —
 are each caught by a test. Node 22 or newer.
+
+Autostart is the same sequence, one command, and it reports what it saw:
+
+```bash
+npm start                    # or: npm start -- --once   (check, report, exit)
+```
+
+It rebuilds `sites/` from the templates and desk config, serves that folder the way GitHub Pages will
+(applying `sites/_headers`), serves the three-origin harness so a consent card can appear at all, then
+reads **both** back over real sockets and asserts the two facts the deployment hangs on: the published
+manifest answers 200 with `access-control-allow-origin: *` and `cache-control: no-store`, and the desk's
+own `site-actions.js` answers 200 *without* a cross-origin read header. It prints the URLs in the host
+form the sandbox serves them under, prints the one URL to submit, runs the suite in the background, and
+exits non-zero if any desk did not behave. Re-running it is safe: a port already answering with this
+server's own signature is reused, not fought over. What it proves stops at the bytes on the wire — it
+renders nothing, so layout, focus and the assistant's send button stay browser-side.
 
 ```bash
 npm run self-check                                # every desk in sites/

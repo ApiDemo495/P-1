@@ -1,0 +1,11 @@
+{
+  "name": "loopclear-entry",
+  "private": true,
+  "version": "1.0.0",
+  "description": "LoopClear entry for the Open Agentic Web challenge. The desk pages have no dependencies and need no install; this file exists so that npm start works from the repository root as well as from loopclear/.",
+  "scripts": {
+    "start": "node loopclear/scripts/autostart.mjs",
+    "test": "cd loopclear && npm test",
+    "self-check": "cd loopclear && npm run self-check"
+  }
+}

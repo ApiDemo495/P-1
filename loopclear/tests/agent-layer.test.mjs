@@ -19,6 +19,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import httpModule from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1093,5 +1094,86 @@ test('the URL to submit is read from the build, and the checker is called the wa
     assert.doesNotMatch(run.stdout, /--tool/, '--tool is not an option of the organizers checker');
   } finally {
     server.child.kill('SIGTERM');
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* autostart: the one command, and the checks it claims to have made    */
+/* ------------------------------------------------------------------ */
+
+test('one command starts the entry, and its verdict is read from what it actually served', async () => {
+  // "Run it locally" should not be four commands in the right order, and an autostart script that prints
+  // a green light it never measured would be worse than no script at all. So this runs the real command,
+  // then hands its two verifiers a server that is deliberately wrong, to show the verdict moves.
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, '..', 'package.json'), 'utf8'));
+  assert.equal(rootPkg.scripts.start, 'node loopclear/scripts/autostart.mjs',
+    'npm start from the repository root must be the autostart command');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.start, 'node scripts/autostart.mjs', 'npm start in loopclear/ must be the autostart command');
+
+  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'autostart.mjs'), '--once', '--no-tests'], {
+    cwd: ROOT, encoding: 'utf8', timeout: 240000,
+  });
+  assert.equal(run.status, 0, `autostart --once failed: ${run.stdout}${run.stderr}`.slice(0, 800));
+  const out = run.stdout;
+  assert.match(out, /verified over http/);
+  for (const desk of ['desk-a', 'desk-b', 'desk-c']) {
+    assert.ok(out.split('\n').some((line) => line.includes(desk) && line.includes('readable cross-origin')),
+      `autostart never verified ${desk}`);
+  }
+  assert.doesNotMatch(out, /FAIL:/, 'autostart reported a problem and still exited 0');
+  assert.ok(out.split('\n').some((line) => line.includes('URL to submit') && line.includes(`${HOST}${BASES['desk-a']}`)),
+    'autostart does not print the URL the manifests publish');
+  assert.match(out, /Still a browser/, 'autostart does not say what it did not prove');
+
+  // Now the negative control: a server that answers 200 everywhere but publishes the wrong headers.
+  const { checkPublishedShape, checkDevHarness } = await import('../scripts/autostart.mjs');
+  const http = httpModule;
+  let port = 0;
+  for (let candidate = 8330; candidate < 8340 && !port; candidate += 1) {
+    const srv = http.createServer(() => {});
+    try {
+      await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(candidate, '127.0.0.1', resolve); });
+      // Closed and *settled*: binding again before the socket is released would throw in the listener.
+      await new Promise((resolve) => srv.close(resolve));
+      port = candidate;
+    } catch { /* taken by something else in this sandbox */ }
+  }
+  assert.ok(port, 'no free port between 8330 and 8339 to host the negative control on');
+  const wrong = http.createServer((req, res) => {
+    if (req.url.endsWith('/index.html')) {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><title>desk</title>'); // no CSP injected
+      return;
+    }
+    if (req.url.endsWith('/desk.config.json')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ allowed_peers: [{ origin: `http://127.0.0.1:${port}` }] })); // same origin
+      return;
+    }
+    if (req.url.endsWith('/site-actions.js')) {
+      res.writeHead(200, { 'Content-Type': 'text/javascript', 'Access-Control-Allow-Origin': '*' }); // too open
+      res.end('export class DeskSiteActions {}');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=600' }); // cacheable, no CORS
+    res.end('{}');
+  });
+  await new Promise((resolve, reject) => { wrong.once('error', reject); wrong.listen(port, '127.0.0.1', resolve); });
+  try {
+    const shape = await checkPublishedShape(port, 'desk-a');
+    assert.ok(shape.problems.some((p) => p.includes('no cross-origin read header')),
+      `the manifest check passed a response without CORS: ${shape.problems.join('; ')}`);
+    assert.ok(shape.problems.some((p) => p.includes('cacheable')),
+      `the manifest check passed a cached response: ${shape.problems.join('; ')}`);
+    assert.ok(shape.problems.some((p) => p.includes('actions module is cross-origin readable')),
+      'the private-module check passed a wildcard over the desk code');
+    const harness = await checkDevHarness(port, 'desk-a');
+    assert.ok(harness.problems.some((p) => p.includes('no dev CSP')), 'the harness check passed a page with no CSP');
+    assert.ok(harness.problems.some((p) => p.includes('same origin')),
+      'the harness check passed a peer that needs no consent at all');
+  } finally {
+    wrong.close();
+    wrong.closeAllConnections();
   }
 });
