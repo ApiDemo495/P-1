@@ -173,12 +173,19 @@ function createHandler() {
       relativePath = '/index.html';
     }
 
-    // Handle desk.config.json specially
-    if (relativePath === '/desk.config.json') {
+    // Handle desk.config.json specially - serve from the desk directory
+    // In single-port mode, checkDevHarness expects /desk.config.json at root
+    // So we serve the current desk's config when requested from root
+    if (relativePath === '/desk.config.json' || pathname === '/desk.config.json') {
       const body = devConfigFor(desk, req.headers.host);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(body);
       return;
+    }
+    
+    // Also handle /index.html at root for each desk
+    if (pathname === '/' || pathname === `/${desk}` || pathname === `/${desk}/`) {
+      relativePath = '/index.html';
     }
 
     const resolved = path.resolve(deskDir, `.${relativePath}`);

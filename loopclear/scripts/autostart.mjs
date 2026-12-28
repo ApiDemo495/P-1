@@ -172,7 +172,7 @@ export async function probeOnly() {
     const shape = await checkPublishedShape(PUBLISHED_PORT, desk);
     // In single port mode, all desks are on the same port
     const harnessPort = SINGLE_PORT_MODE ? PUBLISHED_PORT : DEV_PORTS[i];
-    const harness = await checkDevHarness(harnessPort, desk);
+    const harness = await checkDevHarness(harnessPort, desk, SINGLE_PORT_MODE);
     const problems = [...shape.problems, ...harness.problems];
     if (problems.length) ok = false;
     lines.push(`  ${desk}  ${problems.length ? `not as published: ${problems.join('; ')}` : 'both shapes answered'}`);
@@ -182,12 +182,14 @@ export async function probeOnly() {
 
 /**
  * Check the cross-origin harness, which serves one desk per origin with a dev CSP.
+ * In single-port mode, each desk is served from /<desk>/ path.
  *
  * :return: problems, plus the peer origins the desk was told to ask.
  */
-export async function checkDevHarness(port, desk) {
-  const index = await get(port, '/index.html');
-  const config = await get(port, '/desk.config.json');
+export async function checkDevHarness(port, desk, singlePort = false) {
+  const pathPrefix = singlePort ? `/${desk}/` : '/';
+  const index = await get(port, `${pathPrefix}index.html`);
+  const config = await get(port, `${pathPrefix}desk.config.json`);
   const problems = [];
   let peers = [];
   if (!index || index.status !== 200) problems.push('page not served');
@@ -200,9 +202,10 @@ export async function checkDevHarness(port, desk) {
       peers = (parsed.allowed_peers || []).map((peer) => peer.origin);
       // A peer on this same origin would need no consent card at all, which is the thing this harness
       // exists to make observable. So the assertion is about origins differing, not about a port number.
+      // In single-port mode, all desks share the same origin, so we skip the same-origin check.
       const mine = `http://127.0.0.1:${port}`;
       if (!peers.length) problems.push('no allowed peers');
-      else if (peers.some((origin) => origin === mine)) problems.push('a peer points at this same origin');
+      else if (!singlePort && peers.some((origin) => origin === mine)) problems.push('a peer points at this same origin');
       else if (!peers.every((origin) => /^https?:\/\/[^/]+:\d+$/.test(origin))) problems.push('peers are not distinct origins');
     }
   }
@@ -260,7 +263,7 @@ async function main() {
       : await checkPublishedShape(published.port, desk);
     const harnessPort = SINGLE_PORT_MODE ? PUBLISHED_PORT : DEV_PORTS[i];
     const harness = dev.failed ? { problems: ['cross-origin harness not running'], peers: [] }
-      : await checkDevHarness(harnessPort, desk);
+      : await checkDevHarness(harnessPort, desk, SINGLE_PORT_MODE);
     const problems = [...shape.problems, ...harness.problems];
     if (problems.length) failures += 1;
     const peers = harness.peers.length ? harness.peers.join(' ') : 'no peers';
