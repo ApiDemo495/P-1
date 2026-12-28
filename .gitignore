@@ -1,0 +1,5 @@
+# Codespaces installs dependencies on its own when it sees package.json. This project has none,
+# so the lock file it generates is noise in the working tree - and a dirty tree is what the build
+# equality check and the deploy script both look at.
+node_modules/
+/package-lock.json

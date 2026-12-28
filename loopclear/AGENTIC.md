@@ -25,7 +25,8 @@ loopclear/
 │   ├── _headers            GitHub Pages CORS rules for the three public files, and only those
 │   └── index.html          landing page for the published root
 ├── engine/peer-fetch.js    the hardened peer fetch, now shared by the page and the bridge
-└── scripts/  build-agentic.mjs, serve-agentic.mjs, autostart.mjs, submit-desk.sh, self-check.mjs
+└── scripts/  build-agentic.mjs, serve-agentic.mjs, autostart.mjs, submit-desk.sh,
+                        deploy-pages.sh, self-check.mjs
 ```
 
 ## Commands
@@ -35,7 +36,7 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 31 tests: actions, dialogs, bridge, a
+node --test tests/agent-layer.test.mjs      # 32 tests: actions, dialogs, bridge, a
 #                                       whole model turn against a scripted provider
 npm run self-check                            # the organizers' conformance checker, per desk
 npm start                                     # rebuild, serve both shapes, verify, print the URLs

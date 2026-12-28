@@ -1,0 +1,35 @@
+{
+  // LoopClear in GitHub Codespaces: the entry starts by itself, and its ports are forwarded by itself.
+  //
+  // Nothing in the shipped site needs a dev container — the desk pages are static files with no build
+  // step and no dependencies, and a judge only opens a URL. This file exists for the one place where
+  // "run it" is not free: a codespace, where the servers would otherwise have to be started by hand and
+  // their ports forwarded before anything is visible at all.
+
+  "name": "loopclear",
+
+  // The published shape on 8080 (sites/ served exactly as GitHub Pages serves it, _headers included) and
+  // the three-origin harness on 4101/4102/4103, which is what makes a cross-origin consent card appear
+  // without deploying anything. Forwarded ports in a codespace stay private to the signed-in account.
+  // That matters here even though the site is public: a visitor's AI provider key is typed into the
+  // browser and never leaves it, so there is no reason to expose the machine serving the files.
+  "forwardPorts": [8080, 4101, 4102, 4103],
+
+  // postStart rather than postCreate, so the servers come back on every resume instead of only once.
+  // Backgrounded because lifecycle commands are awaited and autostart is meant to stay running. The log
+  // is left in /tmp for anyone who wants the report: autostart prints the URLs it served, which headers
+  // it read back over a real socket, and what it could not prove.
+  //
+  // Safe to run twice. Autostart reuses a port that already answers with this project's own 404
+  // signature instead of dying on EADDRINUSE, because a crash on resume would read as a broken entry.
+  "postStartCommand": "nohup npm start -- --no-tests > /tmp/loopclear-autostart.log 2>&1 &",
+
+  "customizations": {
+    "vscode": {
+      "settings": {
+        // The root README is the front door of the entry, so open markdown rendered rather than raw.
+        "workbench.editorAssociations": { "*.md": "vscode.markdown.preview.editor" }
+      }
+    }
+  }
+}

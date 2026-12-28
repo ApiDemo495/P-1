@@ -1177,3 +1177,95 @@ test('one command starts the entry, and its verdict is read from what it actuall
     wrong.closeAllConnections();
   }
 });
+
+test("the deploy script's decisions come from the API's answers, not from wishful defaults", async () => {
+  // Deploying is the one part of this entry that no sandbox in its development could do, and the way a
+  // script cheats is to print success because it never looked. So all three outcomes a real GitHub can
+  // give are simulated here - a credential that cannot manage Pages, a build that needs one more poll,
+  // and a published site whose _headers never took effect - and each must produce a different answer.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loopclear-deploy-'));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const state = path.join(dir, 'polls');
+  fs.writeFileSync(state, '0');
+
+  const gh = `#!/usr/bin/env bash
+set -u
+args="$*"
+case "$args" in
+  *"repo view"*) echo 'StubOwner/stub-repo' ;;
+  *pages/builds/latest*)
+    n=$(cat ${state}); n=$((n + 1)); echo $n > ${state}
+    if [[ "$SCENARIO" == "pending" && $n -lt 2 ]]; then echo queued; exit 0; fi
+    if [[ "$SCENARIO" == "buildfailed" ]]; then echo errored; exit 0; fi
+    echo built
+    ;;
+  *"-X POST"*)
+    if [[ "$SCENARIO" == "refused" ]]; then echo 'HTTP 403: Resource not accessible by integration' >&2; exit 1; fi
+    echo '{"status":"pending"}'
+    ;;
+  *"/pages"*)
+    if [[ "$SCENARIO" == "already" || "$SCENARIO" != "refused" ]]; then exit 1; fi   # not enabled yet
+    exit 1
+    ;;
+  *) echo '{}' ;;
+esac
+`;
+  // A live site whose CORS header is missing is the failure mode that matters most: it means the
+  // _headers file was written where nothing reads it, and the desk's agent files stop being callable.
+  const curl = `#!/usr/bin/env bash
+url=""; headers=0
+for a in "$@"; do case "$a" in -D) headers=1 ;; http*) url="$a" ;; esac; done
+case "$url" in
+  *site-actions.js*)
+    [[ "$SCENARIO" == "corsall" ]] && printf 'access-control-allow-origin: *\\r\\n'
+    printf 'content-type: text/javascript\\r\\n'
+    ;;
+  *agent-manifest.json*)
+    [[ "$SCENARIO" != "corsnone" ]] && printf 'access-control-allow-origin: *\\r\\n'
+    [[ "$SCENARIO" == "cacheyes" ]] || printf 'cache-control: no-store\\r\\n'
+    printf 'content-type: application/json\\r\\n'
+    ;;
+esac
+exit 0
+`;
+  fs.writeFileSync(path.join(bin, 'gh'), gh, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'curl'), curl, { mode: 0o755 });
+
+  const run = (scenario) => spawnSync('bash', [path.join(ROOT, 'scripts', 'deploy-pages.sh'), '--skip-build', '--branch', 'deploy-test'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 120000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SCENARIO: scenario, POLL_SLEEP: '0.05' },
+  });
+
+  const refused = run('refused');
+  assert.equal(refused.status, 3, `a credential that cannot manage Pages must not report success: ${refused.stdout}${refused.stderr}`);
+  assert.match(refused.stdout, /Settings/);
+  assert.match(refused.stdout, /\/loopclear\/sites/);
+
+  const ok = run('pending');
+  assert.equal(ok.status, 0, `a published, correctly headed site should pass: ${ok.stdout}${ok.stderr}`);
+  assert.match(ok.stdout, /queued|waiting for the Pages build/, 'the script never polled the build');
+  assert.match(ok.stdout, /cross-origin readable: yes/);
+  assert.match(ok.stdout, /not cross-origin readable: correct/);
+  assert.ok(fs.readFileSync(state, 'utf8').trim() !== '0', 'no build poll happened at all');
+  const submitLine = ok.stdout.split('\n').find((line) => /Submit this URL/.test(line));
+  assert.ok(submitLine, 'the script never printed the URL to submit');
+  assert.match(ok.stdout, /https:\/\/stubowner\.github\.io\/stub-repo\/desk-a/,
+    'the submit URL must be lowercased, because that is the host GitHub serves');
+
+  const nocors = run('corsnone');
+  assert.equal(nocors.status, 1, 'a live manifest without the read header must fail the deploy');
+  assert.match(nocors.stderr + nocors.stdout, /_headers is not being applied/);
+
+  const tooopen = run('corsall');
+  assert.equal(tooopen.status, 1, 'a private module readable cross-origin must fail the deploy');
+  assert.match(tooopen.stderr + tooopen.stdout, /desk's own code is exposed/);
+
+  const brokenBuild = run('buildfailed');
+  assert.equal(brokenBuild.status, 1, 'an errored Pages build must not be reported as published');
+  assert.match(brokenBuild.stdout + brokenBuild.stderr, /build failed|no error message/);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

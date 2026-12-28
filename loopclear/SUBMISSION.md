@@ -82,8 +82,17 @@ three that cost real time in this conversion — none of them is about the model
       `no-store`, and the desk's private module **not** readable cross-origin. It exits non-zero if any
       of that is untrue, and `npm start -- --once` checks without staying up. It renders nothing, so it
       proves no layout and no page behaviour — those still need a browser.
-- [ ] `npm test` → 144 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm test` → 145 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
+- [ ] `bash scripts/deploy-pages.sh --dry-run` (in `loopclear/`) shows the repository, branch, folder
+      and desk base URL it derives; running it without `--dry-run` rebuilds `sites/` for that host,
+      enables Pages for `loopclear/sites` as the site root, waits for the build, then curls the live
+      desk URL and fails if `_headers` did not take effect. It cannot be run to completion in the
+      development sandbox: the token there has no Pages permission (`POST repos/ApiDemo495/P-1/pages`
+      → 403 "Resource not accessible by integration", `GET` the same path → 404 meaning Pages is simply
+      not enabled yet), and `*.github.io` is unreachable from it. Its five outcomes — refused credential,
+      build still queued, build errored, header missing, private file exposed — are each executed in
+      `npm test` against a stubbed API.
 - [ ] Decided which Pages shape you are publishing, and `_headers` written where Pages reads it: a
       project site published from the repository root does **not** read `loopclear/sites/_headers`.
       Verified on the live host with `curl -I` for one public file (header present) and one private
