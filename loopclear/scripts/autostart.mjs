@@ -50,8 +50,12 @@ const SKIP_TESTS = ARGS.includes('--no-tests');
 // Overridable so a test can point the probe at ports where nothing is listening and require it to
 // notice. Without that, "all three desks verified" is a string this script prints, not a result.
 const PUBLISHED_PORT = Number(flagValue('--port') || process.env.LOOPCLEAR_PORT || 8080);
-const DEV_PORTS = String(process.env.LOOPCLEAR_DEV_PORTS || '4101,4102,4103')
-  .split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value));
+// Use single port mode by default - all desks served from one port
+const SINGLE_PORT_MODE = process.env.LOOPCLEAR_SINGLE_PORT !== 'false';
+const DEV_PORTS = SINGLE_PORT_MODE 
+  ? [PUBLISHED_PORT] 
+  : String(process.env.LOOPCLEAR_DEV_PORTS || '4101,4102,4103')
+    .split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value));
 
 // This sandbox forwards a browser to a workspace port under a port-prefixed hostname, which is also the
 // form the cross-origin harness understands. When the id is absent the loopback URLs are printed and
@@ -166,7 +170,9 @@ export async function probeOnly() {
   for (let i = 0; i < DESKS.length; i += 1) {
     const desk = DESKS[i];
     const shape = await checkPublishedShape(PUBLISHED_PORT, desk);
-    const harness = await checkDevHarness(DEV_PORTS[i], desk);
+    // In single port mode, all desks are on the same port
+    const harnessPort = SINGLE_PORT_MODE ? PUBLISHED_PORT : DEV_PORTS[i];
+    const harness = await checkDevHarness(harnessPort, desk);
     const problems = [...shape.problems, ...harness.problems];
     if (problems.length) ok = false;
     lines.push(`  ${desk}  ${problems.length ? `not as published: ${problems.join('; ')}` : 'both shapes answered'}`);
@@ -232,8 +238,18 @@ async function main() {
   log('');
   log('serving');
   const published = await startServer('sites/ as GitHub Pages serves it', 'serve-agentic.mjs', PUBLISHED_PORT, 'Not found:');
-  // One process owns all three dev origins, so its reuse is decided on the first port.
-  const dev = await startServer('desk-a|b|c as three separate origins', 'dev-server.mjs', DEV_PORTS[0], 'Not found', { portArg: false });
+  // Use single-port dev server when in single port mode
+  const devScript = SINGLE_PORT_MODE ? 'dev-server-single-port.mjs' : 'dev-server.mjs';
+  const devPort = SINGLE_PORT_MODE ? PUBLISHED_PORT : DEV_PORTS[0];
+  const dev = await startServer(
+    SINGLE_PORT_MODE 
+      ? 'desk-a|b|c on single port' 
+      : 'desk-a|b|c as three separate origins',
+    devScript,
+    devPort,
+    'Not found',
+    { portArg: SINGLE_PORT_MODE }
+  );
 
   log('');
   log('verified over http');
@@ -242,8 +258,9 @@ async function main() {
     const desk = DESKS[i];
     const shape = published.failed ? { problems: ['published server not running'], prefix: siteUrl(desk).prefix, status: 0 }
       : await checkPublishedShape(published.port, desk);
+    const harnessPort = SINGLE_PORT_MODE ? PUBLISHED_PORT : DEV_PORTS[i];
     const harness = dev.failed ? { problems: ['cross-origin harness not running'], peers: [] }
-      : await checkDevHarness(DEV_PORTS[i], desk);
+      : await checkDevHarness(harnessPort, desk);
     const problems = [...shape.problems, ...harness.problems];
     if (problems.length) failures += 1;
     const peers = harness.peers.length ? harness.peers.join(' ') : 'no peers';
@@ -255,12 +272,14 @@ async function main() {
   for (let i = 0; i < DESKS.length; i += 1) {
     const desk = DESKS[i];
     const { prefix } = siteUrl(desk);
+    const devPort = SINGLE_PORT_MODE ? published.port : DEV_PORTS[i];
+    const devPath = SINGLE_PORT_MODE ? `/${desk}/` : '/';
     if (SANDBOX_ID) {
       log(`  ${desk}  as deployed  https://${published.port}-${SANDBOX_ID}.e2b.app${prefix}/`);
-      log(`  ${desk}  own origin   https://${DEV_PORTS[i]}-${SANDBOX_ID}.e2b.app/`);
+      log(`  ${desk}  own origin   https://${devPort}-${SANDBOX_ID}.e2b.app${devPath}`);
     } else {
       log(`  ${desk}  as deployed  http://127.0.0.1:${published.port}${prefix}/`);
-      log(`  ${desk}  own origin   http://127.0.0.1:${DEV_PORTS[i]}/`);
+      log(`  ${desk}  own origin   http://127.0.0.1:${devPort}${devPath}`);
     }
   }
   log('');
