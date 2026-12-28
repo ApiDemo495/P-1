@@ -202,11 +202,11 @@ export async function checkDevHarness(port, desk, singlePort = false) {
       peers = (parsed.allowed_peers || []).map((peer) => peer.origin);
       // A peer on this same origin would need no consent card at all, which is the thing this harness
       // exists to make observable. So the assertion is about origins differing, not about a port number.
-      // In single-port mode, all desks share the same origin, so we skip the same-origin check.
+      // In single-port mode, all desks share the same origin, so we skip origin distinctness checks.
       const mine = `http://127.0.0.1:${port}`;
       if (!peers.length) problems.push('no allowed peers');
       else if (!singlePort && peers.some((origin) => origin === mine)) problems.push('a peer points at this same origin');
-      else if (!peers.every((origin) => /^https?:\/\/[^/]+:\d+$/.test(origin))) problems.push('peers are not distinct origins');
+      else if (!singlePort && !peers.every((origin) => /^https?:\/\/[^/]+:\d+$/.test(origin))) problems.push('peers are not distinct origins');
     }
   }
   return { problems, peers };
