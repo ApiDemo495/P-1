@@ -31,9 +31,15 @@ Then click **Scan Allowed Swap Desks**, propose a swap, and watch the assistant 
 anything before the card is answered. `loopclear/DEMO.md` is the two-minute script.
 
 `npm start` is safe to run twice and from a bare clone: a port already answering with this project's
-own signature is reused rather than fought over. In a GitHub Codespace it runs by itself on every
-resume ([`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) starts it and forwards
-8080, 4101, 4102, 4103 — check the **Ports** tab).
+own signature is reused rather than fought over.
+
+`bash loopclear/scripts/keep-up.sh` then keeps it up: every 20 seconds it probes the three desks over
+real sockets (`npm start -- --probe`, which builds nothing, binds nothing and spawns nothing), and if a
+desk has stopped answering as published it starts autostart again. In a GitHub Codespace that loop runs
+by itself on every resume and the ports are forwarded for you
+([`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) → 8080, 4101, 4102, 4103; check
+the **Ports** tab). Tested, including the failure paths: a dead port range makes the probe exit 1 and
+the watchdog log its restart and give up after its limit rather than spawning a doomed server forever.
 
 ## Read it
 

@@ -22,7 +22,11 @@
   //
   // Safe to run twice. Autostart reuses a port that already answers with this project's own 404
   // signature instead of dying on EADDRINUSE, because a crash on resume would read as a broken entry.
-  "postStartCommand": "nohup npm start -- --no-tests > /tmp/loopclear-autostart.log 2>&1 &",
+  // keep-up.sh, not npm start: a codespace sleeps and resumes, and an autostart that only works on the
+  // first boot is the same broken promise as one you have to type. The loop probes the desks over real
+  // sockets every 20s (a probe that cannot build, bind or spawn) and starts autostart only when a desk
+  // has stopped answering as published. Both halves are idempotent, so a double start is not a fault.
+  "postStartCommand": "nohup bash loopclear/scripts/keep-up.sh > /dev/null 2>&1 &",
 
   "customizations": {
     "vscode": {

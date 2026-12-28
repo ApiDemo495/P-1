@@ -26,7 +26,7 @@ loopclear/
 │   └── index.html          landing page for the published root
 ├── engine/peer-fetch.js    the hardened peer fetch, now shared by the page and the bridge
 └── scripts/  build-agentic.mjs, serve-agentic.mjs, autostart.mjs, submit-desk.sh,
-                        deploy-pages.sh, self-check.mjs
+                        keep-up.sh, deploy-pages.sh, self-check.mjs
 ```
 
 ## Commands
@@ -36,7 +36,7 @@ node scripts/build-agentic.mjs --check      # regenerate sites/ and run the skil
 node scripts/build-agentic.mjs \
   --base-url "https://<user>.github.io/<repo>/loopclear/sites/{desk}"   # publish under a path prefix
 node scripts/serve-agentic.mjs --port 8080  # serve sites/ with the same headers Pages will send
-node --test tests/agent-layer.test.mjs      # 32 tests: actions, dialogs, bridge, a
+node --test tests/agent-layer.test.mjs      # 33 tests: actions, dialogs, bridge, a
 #                                       whole model turn against a scripted provider
 npm run self-check                            # the organizers' conformance checker, per desk
 npm start                                     # rebuild, serve both shapes, verify, print the URLs
@@ -62,7 +62,11 @@ reads **both** back over real sockets and asserts the two facts the deployment h
 manifest answers 200 with `access-control-allow-origin: *` and `cache-control: no-store`, and the desk's
 own `site-actions.js` answers 200 *without* a cross-origin read header. It prints the URLs in the host
 form the sandbox serves them under, prints the one URL to submit, runs the suite in the background, and
-exits non-zero if any desk did not behave. Re-running it is safe: a port already answering with this
+exits non-zero if any desk did not behave. `--probe` is the same reading without the starting: it
+builds nothing, binds nothing and spawns nothing, so `scripts/keep-up.sh` can call it every twenty
+seconds and, when a desk has stopped answering as published, start autostart again — which is what makes
+"it autostarts" survive a machine that sleeps, restarts or loses a process. Both watchdog behaviours are
+executed in the suite, including the failure paths. Re-running it is safe: a port already answering with this
 server's own signature is reused, not fought over. What it proves stops at the bytes on the wire — it
 renders nothing, so layout, focus and the assistant's send button stay browser-side.
 

@@ -1269,3 +1269,62 @@ exit 0
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("the watchdog is the difference between 'it started' and 'it stays started'", async () => {
+  // An autostart that works on the first boot and not after a resume is the same broken promise as no
+  // autostart: whoever is watching from a phone cannot tell the difference. So the watchdog is part of
+  // the claim, and each of its three behaviours has to be observable here - including the one where it
+  // is wrong, which is what makes the other two mean anything.
+  const autostart = path.join(ROOT, 'scripts', 'autostart.mjs');
+  const keepUp = path.join(ROOT, 'scripts', 'keep-up.sh');
+  assert.ok(fs.existsSync(keepUp), 'scripts/keep-up.sh is missing, so nothing keeps the demo up');
+
+  // 1. The probe reads only. If it built or bound anything it would be a second autostart, and a
+  //    watchdog calling it every twenty seconds would then be starting the demo over and over.
+  const probe = spawnSync(process.execPath, [autostart, '--probe'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
+  assert.doesNotMatch(probe.stdout, /rebuilt from templates|^\s*serving\b|verified over http/m,
+    `the probe did more than read: ${probe.stdout.slice(0, 200)}`);
+  assert.match(probe.stdout, /desk-a|desk-b|desk-c/);
+
+  // 2. Its exit code must agree with an independent measurement, whatever the machine happens to be
+  //    doing - this is the assertion that stops a passing test from meaning "the script ran".
+  const reachable = await REAL_FETCH('http://127.0.0.1:8080/desk-a/agent-manifest.json')
+    .then((response) => response.status === 200, () => false);
+  assert.equal(probe.status === 0, reachable,
+    `the probe reported ${probe.status === 0 ? 'served' : 'not served'} while 8080 answered ${reachable}`);
+
+  // 3. Dead ports: the probe has to fail, and the watchdog has to notice, report, and give up rather
+  //    than spawning a doomed server every interval forever.
+  const env = (extra) => ({ ...process.env, LOOPCLEAR_PORT: '8399', LOOPCLEAR_DEV_PORTS: '8399,8398,8397', ...extra });
+  const deadProbe = spawnSync(process.execPath, [autostart, '--probe'], { cwd: ROOT, encoding: 'utf8', timeout: 60000, env: env({}) });
+  assert.equal(deadProbe.status, 1, 'the probe passed a port range where nothing listens');
+  assert.match(deadProbe.stdout, /manifest not served/);
+
+  const deadLog = path.join(os.tmpdir(), `loopclear-ku-dead-${Date.now()}.log`);
+  const deadWatch = spawnSync('bash', [keepUp], {
+    cwd: ROOT, encoding: 'utf8', timeout: 120000,
+    env: env({ KEEP_UP_ONCE: '1', KEEP_UP_MAX_RESTARTS: '0', KEEP_UP_LOG: deadLog }),
+  });
+  assert.equal(deadWatch.status, 1, 'the watchdog accepted a dead port range');
+  assert.match(fs.readFileSync(deadLog, 'utf8'), /probe failed|giving up after 0 restart attempts/);
+
+  // 4. Live ports: one pass, clean exit, and it says which pass it finished.
+  const liveLog = path.join(os.tmpdir(), `loopclear-ku-live-${Date.now()}.log`);
+  const liveWatch = spawnSync('bash', [keepUp], {
+    cwd: ROOT, encoding: 'utf8', timeout: 120000,
+    env: { ...process.env, KEEP_UP_ONCE: '1', KEEP_UP_LOG: liveLog },
+  });
+  assert.equal(liveWatch.status, 0, `the watchdog failed while the demo is running: ${fs.readFileSync(liveLog, 'utf8')}`);
+  assert.match(fs.readFileSync(liveLog, 'utf8'), /watchdog started/);
+  assert.match(fs.readFileSync(liveLog, 'utf8'), /both shapes answered|single pass complete/);
+
+  // 5. The codespace hook must run the watchdog, not a one-shot start, or the resume case is unfixed.
+  const devJson = fs.readFileSync(path.join(ROOT, '..', '.devcontainer', 'devcontainer.json'), 'utf8')
+    .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
+  const config = JSON.parse(devJson);
+  assert.match(config.postStartCommand, /keep-up\.sh/, 'the codespace starts the demo once instead of keeping it up');
+  assert.deepEqual(config.forwardPorts, [8080, 4101, 4102, 4103]);
+
+  fs.rmSync(deadLog, { force: true });
+  fs.rmSync(liveLog, { force: true });
+});

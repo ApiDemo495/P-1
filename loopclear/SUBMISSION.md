@@ -82,7 +82,7 @@ three that cost real time in this conversion — none of them is about the model
       `no-store`, and the desk's private module **not** readable cross-origin. It exits non-zero if any
       of that is untrue, and `npm start -- --once` checks without staying up. It renders nothing, so it
       proves no layout and no page behaviour — those still need a browser.
-- [ ] `npm test` → 145 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
+- [ ] `npm test` → 146 passing, `node scripts/build-agentic.mjs --check` → no WARNING/ERROR, and
       `npm run self-check` → 3/3 desks clean (files and structure; the page half needs Chrome).
 - [ ] `bash scripts/deploy-pages.sh --dry-run` (in `loopclear/`) shows the repository, branch, folder
       and desk base URL it derives; running it without `--dry-run` rebuilds `sites/` for that host,

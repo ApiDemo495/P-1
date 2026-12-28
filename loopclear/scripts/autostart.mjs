@@ -3,6 +3,8 @@
  *
  *   node scripts/autostart.mjs            start everything and stay running
  *   node scripts/autostart.mjs --once     start, verify, report, shut down (exit 0 = all answered)
+ *   node scripts/autostart.mjs --probe    only ask whether the servers are up and behaving, for a
+ *                                         watchdog: never builds, never binds, never spawns
  *   node scripts/autostart.mjs --port 8080 --no-tests
  *
  * Nothing here is required to run the entry: the published files are committed, the desk pages have no
@@ -43,9 +45,13 @@ function flagValue(name) {
 }
 
 const ONCE = ARGS.includes('--once');
+const PROBE = ARGS.includes('--probe');
 const SKIP_TESTS = ARGS.includes('--no-tests');
-const PUBLISHED_PORT = Number(flagValue('--port') || 8080);
-const DEV_PORTS = [4101, 4102, 4103];
+// Overridable so a test can point the probe at ports where nothing is listening and require it to
+// notice. Without that, "all three desks verified" is a string this script prints, not a result.
+const PUBLISHED_PORT = Number(flagValue('--port') || process.env.LOOPCLEAR_PORT || 8080);
+const DEV_PORTS = String(process.env.LOOPCLEAR_DEV_PORTS || '4101,4102,4103')
+  .split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value));
 
 // This sandbox forwards a browser to a workspace port under a port-prefixed hostname, which is also the
 // form the cross-origin harness understands. When the id is absent the loopback URLs are printed and
@@ -150,6 +156,25 @@ export async function checkPublishedShape(port, desk) {
 }
 
 /**
+ * Ask the ports this project owns whether they are serving every desk correctly.
+ *
+ * :return: {ok, lines} - ok only when all three desks pass both server shapes.
+ */
+export async function probeOnly() {
+  const lines = [];
+  let ok = true;
+  for (let i = 0; i < DESKS.length; i += 1) {
+    const desk = DESKS[i];
+    const shape = await checkPublishedShape(PUBLISHED_PORT, desk);
+    const harness = await checkDevHarness(DEV_PORTS[i], desk);
+    const problems = [...shape.problems, ...harness.problems];
+    if (problems.length) ok = false;
+    lines.push(`  ${desk}  ${problems.length ? `not as published: ${problems.join('; ')}` : 'both shapes answered'}`);
+  }
+  return { ok, lines };
+}
+
+/**
  * Check the cross-origin harness, which serves one desk per origin with a dev CSP.
  *
  * :return: problems, plus the peer origins the desk was told to ask.
@@ -179,6 +204,17 @@ export async function checkDevHarness(port, desk) {
 }
 
 async function main() {
+  if (PROBE) {
+    // A watchdog needs a check that cannot change anything. --once would *start* servers it finds
+    // missing and then shut them down again, which would leave a watchdog reporting an all-clear with
+    // nothing running - so the probe only reads, and its exit code is the whole answer.
+    const verdict = await probeOnly();
+    for (const line of verdict.lines) log(line);
+    log(verdict.ok ? `probe: all three desks are being served as published` : 'probe: not serving as published');
+    process.exitCode = verdict.ok ? 0 : 1;
+    return;
+  }
+
   log('LoopClear autostart');
   log('');
 

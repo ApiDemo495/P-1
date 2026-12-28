@@ -16,11 +16,13 @@ cd loopclear
 
 # 0. Autostart: rebuild, serve both shapes, verify every desk over http, print the URLs
 npm start                                  # also works from the repository root
+npm start -- --probe                         # ask only whether the desks are being served as published
+bash scripts/keep-up.sh &                    # then keep it that way (a watchdog, see AGENTIC.md)
 #   serves sites/ the way GitHub Pages will (port 8080, applying the _headers rules),
 #   serves the three-origin harness (4101/4102/4103), reads both back, and says what it checked.
 #   npm start -- --once runs it, reports, and exits; -- --no-tests skips the background suite.
 
-# 1. Run the automated suite (Node >= 20, zero dependencies, 145 tests)
+# 1. Run the automated suite (Node >= 20, zero dependencies, 146 tests)
 npm test                                   # engine, edge cases, runtime UI, agent layer
 npm run test:engine                        # pure engine + validator only (fast)
 npm run test:browser                       # runtime UI suite
@@ -136,7 +138,7 @@ loopclear/
 │   ├── engine-edge-cases.test.mjs   time_slot, truncation, ranking, week wraparound,
 │   │                                property-based invariants, dense-graph bounds (20)
 │   ├── browser-flow.test.mjs        runtime UI suite against the real pages (34)
-│   ├── agent-layer.test.mjs         the published agent networks, executed (32)
+│   ├── agent-layer.test.mjs         the published agent networks, executed (33)
 │   └── dom-harness.mjs              test-only DOM/Window/fetch stub (never shipped)
 ├── agentic/                         the agent layer: vendored runtime, our templates and site
 │                                    actions, sites.json (network name + published base URL)
@@ -338,7 +340,7 @@ animation only); `commit_swap_leg` is described as a *local record*, never as ir
 
 ## Verification status
 
-### Executed automatically (145 tests, `npm test`)
+### Executed automatically (146 tests, `npm test`)
 
 | Area | What is actually run |
 | --- | --- |
